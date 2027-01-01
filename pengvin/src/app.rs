@@ -1,21 +1,34 @@
 //! Phone app callbacks: maps PengVIn presses to pointer, swipe and key input.
 
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use pengvin_mod::LogLevel;
+use pengvin_mod::input::{
+    MOUSE_LEFT as BUTTON_LEFT, MOUSE_MIDDLE as BUTTON_MIDDLE, MOUSE_RIGHT as BUTTON_RIGHT, VK_BACK,
+    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+};
 use pengvin_mod::phone::{
     self, CLOSED_AWAY, CLOSED_BACK, CLOSED_CALL, CLOSED_MENU, CLOSED_UNDRAWN, PRESS_ACCEPT,
     PRESS_BACK, PRESS_DOWN, PRESS_FIRST, PRESS_LEFT, PRESS_RIGHT, PRESS_SECOND, PRESS_UP,
 };
 use tiktok_core::cursor::STEP;
 use tiktok_core::tinydroid::{
-    KEYCODE_BACK, KEYCODE_DEL, KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT, KEYCODE_ENTER,
+    KEYCODE_BACK, KEYCODE_DEL, KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT, KEYCODE_ENTER, KEYCODE_HOME,
 };
 
 use crate::{AppState, Event};
 
 const DEFAULT_VOLUME: f64 = 0.8;
 const DEFAULT_IDLE_MINUTES: i64 = 3;
+const DOUBLE_BACK: Duration = Duration::from_millis(600);
+const MOUSE_LEFT: u8 = BUTTON_LEFT as u8;
+const MOUSE_RIGHT: u8 = BUTTON_RIGHT as u8;
+const MOUSE_MIDDLE: u8 = BUTTON_MIDDLE as u8;
+const PHONE_KEYS: [u8; 13] = [
+    VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_BACK, VK_ESCAPE, VK_SPACE, VK_TAB, b'W', b'A',
+    b'S', b'D',
+];
 
 fn close_reason(why: u32) -> &'static str {
     match why {
@@ -50,9 +63,76 @@ impl AppState {
         (volume, keep_warm, idle_minutes)
     }
 
-    /// Characters typed on the keyboard while text mode is on.
+    /// Second press within the window asks the host to close the tile.
+    fn double_back(&self, now: Instant) -> bool {
+        let mut last = self
+            .back_last
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let close = last.is_some_and(|at| now.saturating_duration_since(at) <= DOUBLE_BACK);
+        *last = if close { None } else { Some(now) };
+        close
+    }
+
+    /// Mouse events while the tile is open: relative movement drives the touch cursor,
+    /// left button drags or taps, right button is Android Back, middle is Android Home.
+    pub(crate) fn on_mouse(&self, buttons: u8, dx: i32, dy: i32, wheel: i32) -> bool {
+        if !self.shared.open.load(Ordering::Acquire) {
+            self.shared.mouse_buttons.store(0, Ordering::Release);
+            return false;
+        }
+        let previous = self.shared.mouse_buttons.swap(buttons, Ordering::AcqRel);
+        let pressed = |mask: u8| buttons & mask != 0 && previous & mask == 0;
+        let released = |mask: u8| buttons & mask == 0 && previous & mask != 0;
+        if dx != 0 || dy != 0 {
+            self.send(Event::MoveCursor {
+                dx: dx.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+                dy: dy.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+            });
+        }
+        if pressed(MOUSE_LEFT) {
+            self.send(Event::MouseDown);
+        }
+        if released(MOUSE_LEFT) {
+            self.send(Event::MouseUp);
+        }
+        if pressed(MOUSE_RIGHT) {
+            if self.double_back(Instant::now()) {
+                self.send(Event::Dismiss);
+            } else {
+                self.send(Event::Key(KEYCODE_BACK));
+            }
+        }
+        if pressed(MOUSE_MIDDLE) {
+            self.send(Event::Key(KEYCODE_HOME));
+        }
+        if wheel != 0 {
+            self.send(if wheel > 0 {
+                Event::SwipeDown
+            } else {
+                Event::SwipeUp
+            });
+        }
+        true
+    }
+
+    /// Keeps game keys from leaking while the phone tile is open. The keys the phone app
+    /// itself reads are left through so its D-pad, submit, text mode and back still work.
+    pub(crate) fn block_game_keys(&self) {
+        if !self.shared.open.load(Ordering::Acquire) {
+            return;
+        }
+        let input = self.host.input_ext();
+        for vk in 0..=u8::MAX {
+            if !PHONE_KEYS.contains(&vk) {
+                input.block_key(vk);
+            }
+        }
+    }
+
+    /// Characters typed on the keyboard while the tile is open.
     pub(crate) fn drain_typed(&self) {
-        if !self.shared.text_mode.load(Ordering::Acquire) {
+        if !self.shared.open.load(Ordering::Acquire) {
             return;
         }
         let mut typed = String::new();
@@ -61,16 +141,24 @@ impl AppState {
             .chars()
             .filter(|ch| !matches!(ch, '\t' | '\r' | '\u{8}' | '\u{7f}'))
             .collect();
-        if !text.is_empty() {
-            self.send(Event::Text(text));
+        if text.is_empty() {
+            return;
         }
+        self.shared.text_mode.store(true, Ordering::Release);
+        self.send(Event::Text(text));
     }
 }
 
 impl phone::App for AppState {
     fn opened(&self) {
+        self.shared.open.store(true, Ordering::Release);
+        self.shared.mouse_buttons.store(0, Ordering::Release);
         self.shared.text_mode.store(false, Ordering::Release);
-        self.host.input_ext().set_want_text(false);
+        *self
+            .back_last
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
+        self.host.input_ext().set_want_text(true);
         let (volume, keep_warm, idle_minutes) = self.settings();
         self.host.log(
             LogLevel::Info,
@@ -84,7 +172,13 @@ impl phone::App for AppState {
     }
 
     fn closed(&self, why: u32) {
+        self.shared.open.store(false, Ordering::Release);
+        self.shared.mouse_buttons.store(0, Ordering::Release);
         self.shared.text_mode.store(false, Ordering::Release);
+        *self
+            .back_last
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = None;
         self.host.input_ext().set_want_text(false);
         self.host.log(
             LogLevel::Info,
@@ -101,8 +195,11 @@ impl phone::App for AppState {
                 if text_mode {
                     self.send(Event::Key(KEYCODE_DEL));
                     true
-                } else {
+                } else if self.double_back(Instant::now()) {
                     false
+                } else {
+                    self.send(Event::Key(KEYCODE_BACK));
+                    true
                 }
             }
             PRESS_SECOND => {
@@ -111,7 +208,6 @@ impl phone::App for AppState {
                 }
                 let on = !text_mode;
                 self.shared.text_mode.store(on, Ordering::Release);
-                self.host.input_ext().set_want_text(on);
                 true
             }
             PRESS_ACCEPT => {
@@ -177,7 +273,7 @@ impl phone::App for AppState {
     }
 
     fn wheel(&self, notches: i32) {
-        if notches == 0 || self.shared.text_mode.load(Ordering::Acquire) {
+        if notches == 0 {
             return;
         }
         let event = if notches > 0 {

@@ -4,9 +4,12 @@ use std::fmt;
 
 pub const SCREEN_WIDTH: u32 = 512;
 pub const SCREEN_HEIGHT: u32 = 1024;
+/// Density that gives the 512 px screen a standard 360 dp wide phone layout.
+pub const SCREEN_DPI: u32 = 228;
 pub const AUDIO_RATE: u32 = 48_000;
 pub const AUDIO_CHANNELS: u16 = 2;
 
+pub const KEYCODE_HOME: u32 = 3;
 pub const KEYCODE_BACK: u32 = 4;
 pub const KEYCODE_DPAD_LEFT: u32 = 21;
 pub const KEYCODE_DPAD_RIGHT: u32 = 22;

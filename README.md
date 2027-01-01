@@ -9,7 +9,7 @@ The mod only writes its own data under the PengVIn mod data folder. It never rea
 - PengVIn 0.3.3 or newer with phone app ABI 1.7 or newer.
 - Tinydroid on a real Linux machine. Tinydroid does not start inside a VM or container.
 - A TikTok APK with arm64-v8a libraries. Single APK files start fastest; `.xapk`, `.apks` and `.apkm` archives are installed by Tinydroid on first use.
-- TikTok on Tinydroid 0.11.5 currently fails at startup because `http.agent` is missing ([issue #229](https://github.com/zhinea/tinydroid/issues/229), fix in [PR #250](https://github.com/zhinea/tinydroid/pull/250)). Use a Tinydroid build that includes the fix.
+- TikTok on Tinydroid 0.11.5 currently fails at startup because `http.agent` is missing ([issue #229](https://github.com/zhinea/tinydroid/issues/229), fix in [PR #250](https://github.com/zhinea/tinydroid/pull/250)). Use a Tinydroid build that includes the fix and `--serve-unix` so the mod can talk to it from PengVIn's isolated game network.
 
 ## Install
 
@@ -39,21 +39,37 @@ The mod only writes its own data under the PengVIn mod data folder. It never rea
 
 4. Enable **TikTok** in PengVIn Launcher → Mods. The TikTok tile appears on the in-game phone home screen.
 
+The mod declares `network = true`, so PengVIn shows **Uses the internet.** on the mod page. The game itself runs with its network cut; the mod starts Tinydroid through PengVIn's programs helper with network access and talks to it over a Unix socket in the mod data folder. If TikTok has no connection after installing or enabling the mod, restart PengVIn so PengVIn can start its network helper before cutting the game's network.
+
 ## Controls
 
-The phone screen shows a crosshair touch cursor in pointer mode. Pressing Enter or A taps at the cursor. A strip at the bottom marks swipe mode and text mode.
+The phone screen stays 512×1024, the size PengVIn gives phone apps. Tinydroid runs at 228 dpi so Android lays TikTok out as a normal 360 dp wide phone instead of the cramped 256 dp layout at 320 dpi.
+
+The phone screen shows a touch cursor ring. The first four seconds after the screen appears show the shortcut hints, and a strip at the bottom marks swipe mode and text mode. TikTok's login screen has nothing to scroll; swipes scroll lists and the feed. While the tile is open the mod blocks game keys, so typing letters such as `M` does not open the game map or trigger other game controls; phone keys and PengVIn hotkeys still work.
+
+Click a text field and type: typed characters go to the focused Android field whenever the tile is open. Typing switches to text mode automatically, so Backspace deletes, Enter submits, and Left/Right moves the text cursor. Tab (or gamepad Y) leaves text mode to return the arrow keys to the pointer or feed. While pointer or swipe mode is active, the arrow keys and W/A/S/D also move the phone; switch to text mode to keep them from moving the pointer or scrolling while editing.
+
+The mouse drives the phone while the tile is open:
+
+- Move the mouse to move the touch cursor.
+- Left click taps at the cursor. Hold the left button and drag to scroll with a touch swipe.
+- Wheel scrolls to the previous or next video.
+- Right click is Android Back. Double right click closes the tile.
+- Middle click is Android Home.
+
+Keys and gamepad:
 
 | Input | Pointer mode | Swipe mode | Text mode |
 |---|---|---|---|
 | D-pad, arrow keys | move cursor | Up / Down: previous / next video | Left / Right: move text cursor |
 | Enter / A | tap at cursor | tap at cursor | Android Enter (submit) |
 | X / Space | Android Back | Android Back | Space types a space |
-| Y / Tab | enter text mode | enter text mode | leave text mode |
-| B / Esc / Backspace | close the tile | close the tile | Android Backspace |
-| Wheel | previous / next video | previous / next video | ignored |
-| Letter keys | none | none | type into the focused field |
+| Tab / pad Y | enter text mode | enter text mode | leave text mode |
+| B / Esc / Backspace | Android Back; press twice to close the tile | Android Back; press twice to close the tile | Android Backspace |
+| Wheel | previous / next video | previous / next video | previous / next video |
+| Letter keys | type into the focused field | type into the focused field | type into the focused field |
 
-The swipe mode action is bound to F8 and the right shoulder button by default. Rebind it under PengVIn hotkeys if needed.
+The swipe mode action is bound to F8 and the right shoulder button by default. Rebind it under PengVIn hotkeys if needed. While the tile is open, mouse input is captured by the phone so the game camera does not turn.
 
 ## Settings
 
@@ -72,13 +88,15 @@ The swipe mode action is bound to F8 and the right shoulder button by default. R
 ## Layout
 
 - `core/`: Tinydroid wire protocol, WebSocket framing, framebuffer decode, gesture scheduler, status screens, bitmap font and tile icon. No PengVIn dependency.
+  - `core/assets/tiktok_icon.rgba`: 128 px RGBA tile icon from TikTok's launcher icon.
 - `pengvin/`: PhoneApp registration, input mapping, Tinydroid process lifecycle and worker thread.
 - `sdk/pengvin-mod/`: vendored PengVIn native mod SDK (ABI 1.9).
 
 ## Limitations
 
+- PengVIn's phone app ABI has no absolute touch callback, so touch is injected into Tinydroid through the cursor, mouse drag or swipe mode. True native touch needs a host touch hook such as iFruit Companion's renderer helper.
 - Tinydroid supports only arm64-v8a native libraries. It has no Google Play services, camera, microphone, sensors or root.
-- Google login is unavailable. Email and password login may be limited by TikTok risk checks.
+- Google login is unavailable because there are no Google Play services. On the Email / username tab, a username asks for the account password while an email address sends a login link to the inbox; the phone tab sends an SMS code. Accounts that only use Google or Facebook login may still be asked for another method.
 - Tinydroid allows one device per computer, so close other Tinydroid instances before opening the tile.
 - The tile is upright only. Landscape video rotation is not wired to the phone rotation key.
 - The first open does a cold start of Tinydroid and TikTok and can take several seconds. Later opens reconnect to the warm process.

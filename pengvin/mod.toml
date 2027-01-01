@@ -4,4 +4,5 @@ author = "tiktok-mod contributors"
 description = "Runs TikTok in Tinydroid and shows it as an app on the in-game phone."
 library = "libtiktok.so"
 abi = "1.7"
+network = true
 enabled = false

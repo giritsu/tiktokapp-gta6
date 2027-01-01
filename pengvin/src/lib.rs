@@ -4,10 +4,11 @@ mod app;
 mod paths;
 mod worker;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use pengvin_mod::actions::{ActionId, KeyChord, PadChord};
 use pengvin_mod::config::ConfigId;
@@ -27,17 +28,22 @@ pub(crate) enum Event {
         dx: i16,
         dy: i16,
     },
+    MouseDown,
+    MouseUp,
     Tap,
     SwipeUp,
     SwipeDown,
     Key(u32),
     Text(String),
+    Dismiss,
     Shutdown,
 }
 
 pub(crate) struct Shared {
+    pub open: AtomicBool,
     pub text_mode: AtomicBool,
     pub swipe_mode: AtomicBool,
+    pub mouse_buttons: AtomicU8,
     pub events: Sender<Event>,
 }
 
@@ -52,6 +58,7 @@ pub(crate) struct AppState {
     pub host: Host,
     pub config: OnceLock<ConfigIds>,
     pub shared: Arc<Shared>,
+    pub back_last: Mutex<Option<Instant>>,
 }
 
 struct TikTokMod {
@@ -66,17 +73,22 @@ unsafe extern "C" fn on_toggle_swipe(user: usize, _id: ActionId) {
 }
 
 impl NativeMod for TikTokMod {
+    const HAS_MOUSE_LISTENER: bool = true;
+
     fn init(host: Host) -> Result<Self, String> {
         let (events, rx) = mpsc::channel();
         let shared = Arc::new(Shared {
+            open: AtomicBool::new(false),
             text_mode: AtomicBool::new(false),
             swipe_mode: AtomicBool::new(false),
+            mouse_buttons: AtomicU8::new(0),
             events,
         });
         let app = Arc::new(AppState {
             host,
             config: OnceLock::new(),
             shared: Arc::clone(&shared),
+            back_last: Mutex::new(None),
         });
         let pixels = icon::render();
         let listing = Listing {
@@ -150,7 +162,12 @@ impl NativeMod for TikTokMod {
     }
 
     fn tick(&self, _frame: u32, _dt: f64, _player_ready: bool) {
+        self.app.block_game_keys();
         self.app.drain_typed();
+    }
+
+    fn on_mouse(&self, buttons: u8, dx: i32, dy: i32, wheel: i32) -> bool {
+        self.app.on_mouse(buttons, dx, dy, wheel)
     }
 
     fn shutdown(&self) {
