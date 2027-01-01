@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use pengvin_mod::actions::{ActionId, KeyChord, PadChord};
 use pengvin_mod::config::ConfigId;
-use pengvin_mod::input::{PAD_RIGHT_SHOULDER, VK_F8};
+use pengvin_mod::input::{PAD_RIGHT_SHOULDER, Pad, PadVendor, VK_F8};
 use pengvin_mod::overlay::Overlay;
 use pengvin_mod::phone::Listing;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
@@ -43,10 +43,15 @@ pub(crate) enum Event {
     Shutdown,
 }
 
+pub(crate) const SOURCE_KEYS: u8 = 0;
+pub(crate) const SOURCE_PAD: u8 = 1;
+
 pub(crate) struct Shared {
     pub open: AtomicBool,
     pub text_mode: AtomicBool,
     pub swipe_mode: AtomicBool,
+    pub source: AtomicU8,
+    pub pad_vendor: AtomicU8,
     pub mouse_buttons: AtomicU8,
     pub events: Sender<Event>,
 }
@@ -79,7 +84,9 @@ unsafe extern "C" fn on_toggle_swipe(user: usize, _id: ActionId) {
 }
 
 impl NativeMod for TikTokMod {
+    const HAS_KEY_LISTENER: bool = true;
     const HAS_MOUSE_LISTENER: bool = true;
+    const HAS_GAMEPAD_LISTENER: bool = true;
     const HAS_OVERLAY: bool = true;
 
     fn init(host: Host) -> Result<Self, String> {
@@ -88,6 +95,8 @@ impl NativeMod for TikTokMod {
             open: AtomicBool::new(false),
             text_mode: AtomicBool::new(false),
             swipe_mode: AtomicBool::new(false),
+            source: AtomicU8::new(SOURCE_KEYS),
+            pad_vendor: AtomicU8::new(PadVendor::Generic as u8),
             mouse_buttons: AtomicU8::new(0),
             events,
         });
@@ -193,18 +202,36 @@ impl NativeMod for TikTokMod {
     }
 
     fn tick(&self, _frame: u32, _dt: f64, _player_ready: bool) {
+        self.app.track_keyboard();
         self.app.block_game_keys();
         self.app.drain_typed();
+    }
+
+    fn on_key(&self, _vk: u8, down: bool, _repeats: u16, _modifiers: u8) -> bool {
+        if down {
+            self.app.note_keyboard();
+        }
+        false
     }
 
     fn on_mouse(&self, buttons: u8, dx: i32, dy: i32, wheel: i32) -> bool {
         self.app.on_mouse(buttons, dx, dy, wheel)
     }
 
+    fn on_gamepad(&self, slot: u32, connected: bool, pad: &mut Pad) -> u32 {
+        if connected && pad_active(pad) {
+            self.app.note_pad(slot);
+        }
+        0
+    }
+
     fn overlay(&self, surface: &Overlay) {
         if self.app.shared.open.load(Ordering::Acquire) {
             let text_mode = self.app.shared.text_mode.load(Ordering::Acquire);
-            hints::draw(surface, text_mode);
+            let swipe_mode = self.app.shared.swipe_mode.load(Ordering::Acquire);
+            let pad = self.app.shared.source.load(Ordering::Acquire) == SOURCE_PAD;
+            let vendor = PadVendor::from_u8(self.app.shared.pad_vendor.load(Ordering::Acquire));
+            hints::draw(surface, text_mode, swipe_mode, pad, vendor);
         }
     }
 
@@ -221,10 +248,35 @@ impl NativeMod for TikTokMod {
     }
 }
 
+fn pad_active(pad: &Pad) -> bool {
+    pad.buttons != 0
+        || pad.left_trigger > 0.2
+        || pad.right_trigger > 0.2
+        || pad.left_x.abs() > 0.35
+        || pad.left_y.abs() > 0.35
+        || pad.right_x.abs() > 0.35
+        || pad.right_y.abs() > 0.35
+}
+
 declare_mod!(TikTokMod);
 
 #[cfg(test)]
 mod tests {
+    use super::{Pad, pad_active};
+
+    #[test]
+    fn pad_activity_ignores_idle_sticks_and_detects_buttons() {
+        let mut pad = Pad::default();
+        assert!(!pad_active(&pad));
+        pad.left_x = 0.2;
+        assert!(!pad_active(&pad));
+        pad.buttons = pengvin_mod::input::PAD_A;
+        assert!(pad_active(&pad));
+        pad.buttons = 0;
+        pad.right_trigger = 0.3;
+        assert!(pad_active(&pad));
+    }
+
     #[test]
     fn phone_screen_matches_core_dimensions() {
         assert_eq!(

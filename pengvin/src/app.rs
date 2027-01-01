@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use pengvin_mod::LogLevel;
 use pengvin_mod::input::{
     MOUSE_LEFT as BUTTON_LEFT, MOUSE_MIDDLE as BUTTON_MIDDLE, MOUSE_RIGHT as BUTTON_RIGHT, VK_BACK,
-    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    VK_DOWN, VK_ESCAPE, VK_F8, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
 use pengvin_mod::phone::{
     self, CLOSED_AWAY, CLOSED_BACK, CLOSED_CALL, CLOSED_MENU, CLOSED_UNDRAWN, PRESS_ACCEPT,
@@ -17,7 +17,7 @@ use tiktok_core::tinydroid::{
     KEYCODE_BACK, KEYCODE_DEL, KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT, KEYCODE_ENTER,
 };
 
-use crate::{AppState, Event};
+use crate::{AppState, Event, SOURCE_KEYS, SOURCE_PAD};
 
 const DEFAULT_VOLUME: f64 = 0.8;
 const DEFAULT_IDLE_MINUTES: i64 = 3;
@@ -94,9 +94,31 @@ impl AppState {
         close
     }
 
+    pub(crate) fn note_pad(&self, slot: u32) {
+        self.shared.source.store(SOURCE_PAD, Ordering::Release);
+        let vendor = self.host.input().pad_vendor(slot);
+        self.shared
+            .pad_vendor
+            .store(vendor as u8, Ordering::Release);
+    }
+
+    pub(crate) fn note_keyboard(&self) {
+        self.shared.source.store(SOURCE_KEYS, Ordering::Release);
+    }
+
+    pub(crate) fn track_keyboard(&self) {
+        let input = self.host.input();
+        if input.is_key_down(VK_F8) || PHONE_KEYS.iter().any(|&vk| input.is_key_down(vk)) {
+            self.note_keyboard();
+        }
+    }
+
     /// Mouse events while the tile is open: relative movement drives the touch cursor,
     /// left button drags or taps, right button is Android Back, middle closes the tile.
     pub(crate) fn on_mouse(&self, buttons: u8, dx: i32, dy: i32, wheel: i32) -> bool {
+        if dx != 0 || dy != 0 || buttons != 0 || wheel != 0 {
+            self.note_keyboard();
+        }
         if !self.shared.open.load(Ordering::Acquire) {
             self.shared.mouse_buttons.store(0, Ordering::Release);
             return false;
@@ -164,6 +186,7 @@ impl AppState {
         if text.is_empty() {
             return;
         }
+        self.note_keyboard();
         self.shared.text_mode.store(true, Ordering::Release);
         self.send(Event::Text(text));
     }

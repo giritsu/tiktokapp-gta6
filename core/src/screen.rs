@@ -16,6 +16,20 @@ const DETAIL_SCALE: usize = 2;
 const DETAIL_CHARS: usize = 40;
 const DETAIL_STEP: usize = 26;
 
+/// Paints only the tile logo centered on the dark phone background for startup.
+pub fn paint_logo(rgba: &mut [u8], tile_icon: &[u8]) {
+    fill_rect(rgba, WIDTH, 0, 0, WIDTH, HEIGHT, BACKGROUND);
+    let side = icon::SIZE as usize;
+    blit(
+        rgba,
+        WIDTH,
+        tile_icon,
+        side,
+        (WIDTH - side) / 2,
+        (HEIGHT - side) / 2,
+    );
+}
+
 /// Paints a status page: icon, headline, then wrapped detail lines. Dark background
 /// matches the game phone's dark surface so the page does not flash white in game.
 pub fn paint_status(rgba: &mut [u8], tile_icon: &[u8], title: &str, detail: &[String]) {
@@ -207,6 +221,20 @@ fn fill_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logo_page_has_only_a_centered_logo() {
+        let mut buffer = vec![255u8; BUFFER_LEN];
+        paint_logo(&mut buffer, &icon::render());
+        assert!(buffer.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        let pixel = |x: usize, y: usize| -> [u8; 4] {
+            let at = (y * WIDTH + x) * 4;
+            buffer[at..at + 4].try_into().unwrap()
+        };
+        assert_eq!(pixel(0, 0), BACKGROUND);
+        assert_eq!(pixel(WIDTH - 1, HEIGHT - 1), BACKGROUND);
+        assert_ne!(pixel(WIDTH / 2, HEIGHT / 2), BACKGROUND);
+    }
 
     #[test]
     fn status_page_fills_the_buffer_with_opaque_pixels() {

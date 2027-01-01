@@ -29,8 +29,8 @@ const IDLE_WAIT: Duration = Duration::from_millis(50);
 const LOG_FILE: &str = "tinydroid.log";
 const SOCKET_FILE: &str = "tinydroid.sock";
 const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
-const TEXT_MODE_BANNER: &str = "Mode teks: Tab atau Y untuk keluar";
-const SWIPE_MODE_BANNER: &str = "Mode geser: Atas/Bawah gulir";
+const TEXT_MODE_BANNER: &str = "Text mode: Tab or pad Y to leave";
+const SWIPE_MODE_BANNER: &str = "Swipe mode: Up/Down scrolls";
 
 pub fn run(host: Host, app_id: u32, rx: Receiver<Event>, shared: Arc<Shared>) {
     let mut worker = Worker::new(host, app_id, shared);
@@ -468,7 +468,7 @@ impl Worker {
                 .log(LogLevel::Info, &format!("web engine: {browser}"));
         }
 
-        self.show_status("TikTok", &["Starting Tinydroid...".to_string()]);
+        self.show_logo();
         let installed = installed_guest_path(&tinydroid_data, app);
         let mut args: Vec<String> = Vec::new();
         if let Some(browser) = &browser_text {
@@ -751,6 +751,14 @@ impl Worker {
             }
         }
         self.host.phone().paint(self.app_id, &self.present);
+        self.needs_paint = false;
+    }
+
+    fn show_logo(&mut self) {
+        screen::paint_logo(&mut self.status_buf, &self.icon);
+        self.host.phone().paint(self.app_id, &self.status_buf);
+        self.status_visible = true;
+        self.screen_ready = false;
         self.needs_paint = false;
     }
 
