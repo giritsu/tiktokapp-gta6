@@ -22,6 +22,8 @@ pub(crate) enum Event {
         volume: f32,
         keep_warm: bool,
         idle_minutes: u32,
+        app: u32,
+        region: u32,
     },
     Close,
     MoveCursor {
@@ -52,6 +54,8 @@ pub(crate) struct ConfigIds {
     pub volume: Option<ConfigId>,
     pub keep_warm: Option<ConfigId>,
     pub idle_minutes: Option<ConfigId>,
+    pub app: Option<ConfigId>,
+    pub region: Option<ConfigId>,
 }
 
 pub(crate) struct AppState {
@@ -93,7 +97,7 @@ impl NativeMod for TikTokMod {
         let pixels = icon::render();
         let listing = Listing {
             key: "tiktok",
-            name: "TikTok",
+            name: "TikTok Lite",
             icon: Some((icon::SIZE, icon::SIZE, &pixels)),
             flags: 0,
             ..Listing::default()
@@ -153,6 +157,30 @@ impl NativeMod for TikTokMod {
                 1,
                 30,
                 1,
+                None,
+                0,
+            ),
+            app: cfg.register_choice(
+                "app",
+                "TikTok app",
+                "Which TikTok package Tinydroid opens. Both packages can stay installed; changing this restarts the warm process next time the tile opens.",
+                &["TikTok Lite", "TikTok regular"],
+                0,
+                None,
+                0,
+            ),
+            region: cfg.register_choice(
+                "region",
+                "Device region",
+                "SIM country and locale that Tinydroid reports to apps. Matching your network region helps TikTok risk checks.",
+                &[
+                    "Indonesia",
+                    "United States",
+                    "Singapore",
+                    "Malaysia",
+                    "None",
+                ],
+                0,
                 None,
                 0,
             ),

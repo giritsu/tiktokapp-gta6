@@ -14,13 +14,15 @@ use pengvin_mod::phone::{
 };
 use tiktok_core::cursor::STEP;
 use tiktok_core::tinydroid::{
-    KEYCODE_BACK, KEYCODE_DEL, KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT, KEYCODE_ENTER, KEYCODE_HOME,
+    KEYCODE_BACK, KEYCODE_DEL, KEYCODE_DPAD_LEFT, KEYCODE_DPAD_RIGHT, KEYCODE_ENTER,
 };
 
 use crate::{AppState, Event};
 
 const DEFAULT_VOLUME: f64 = 0.8;
 const DEFAULT_IDLE_MINUTES: i64 = 3;
+const DEFAULT_APP: u32 = 0;
+const DEFAULT_REGION: u32 = 0;
 const DOUBLE_BACK: Duration = Duration::from_millis(600);
 const MOUSE_LEFT: u8 = BUTTON_LEFT as u8;
 const MOUSE_RIGHT: u8 = BUTTON_RIGHT as u8;
@@ -29,6 +31,15 @@ const PHONE_KEYS: [u8; 13] = [
     VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_BACK, VK_ESCAPE, VK_SPACE, VK_TAB, b'W', b'A',
     b'S', b'D',
 ];
+
+#[derive(Clone, Copy)]
+struct Settings {
+    volume: f32,
+    keep_warm: bool,
+    idle_minutes: u32,
+    app: u32,
+    region: u32,
+}
 
 fn close_reason(why: u32) -> &'static str {
     match why {
@@ -46,21 +57,30 @@ impl AppState {
         let _ = self.shared.events.send(event);
     }
 
-    fn settings(&self) -> (f32, bool, u32) {
+    fn settings(&self) -> Settings {
         let Some(ids) = self.config.get().copied() else {
-            return (DEFAULT_VOLUME as f32, true, DEFAULT_IDLE_MINUTES as u32);
+            return Settings {
+                volume: DEFAULT_VOLUME as f32,
+                keep_warm: true,
+                idle_minutes: DEFAULT_IDLE_MINUTES as u32,
+                app: DEFAULT_APP,
+                region: DEFAULT_REGION,
+            };
         };
         let host = self.host.config();
-        let volume = ids
-            .volume
-            .map_or(DEFAULT_VOLUME, |id| host.get_float(id))
-            .clamp(0.0, 1.0) as f32;
-        let keep_warm = ids.keep_warm.is_none_or(|id| host.get_bool(id));
-        let idle_minutes = ids
-            .idle_minutes
-            .map_or(DEFAULT_IDLE_MINUTES, |id| host.get_int(id))
-            .clamp(1, 30) as u32;
-        (volume, keep_warm, idle_minutes)
+        Settings {
+            volume: ids
+                .volume
+                .map_or(DEFAULT_VOLUME, |id| host.get_float(id))
+                .clamp(0.0, 1.0) as f32,
+            keep_warm: ids.keep_warm.is_none_or(|id| host.get_bool(id)),
+            idle_minutes: ids
+                .idle_minutes
+                .map_or(DEFAULT_IDLE_MINUTES, |id| host.get_int(id))
+                .clamp(1, 30) as u32,
+            app: ids.app.map_or(DEFAULT_APP, |id| host.get_choice(id)),
+            region: ids.region.map_or(DEFAULT_REGION, |id| host.get_choice(id)),
+        }
     }
 
     /// Second press within the window asks the host to close the tile.
@@ -75,7 +95,7 @@ impl AppState {
     }
 
     /// Mouse events while the tile is open: relative movement drives the touch cursor,
-    /// left button drags or taps, right button is Android Back, middle is Android Home.
+    /// left button drags or taps, right button is Android Back, middle closes the tile.
     pub(crate) fn on_mouse(&self, buttons: u8, dx: i32, dy: i32, wheel: i32) -> bool {
         if !self.shared.open.load(Ordering::Acquire) {
             self.shared.mouse_buttons.store(0, Ordering::Release);
@@ -104,7 +124,7 @@ impl AppState {
             }
         }
         if pressed(MOUSE_MIDDLE) {
-            self.send(Event::Key(KEYCODE_HOME));
+            self.send(Event::Dismiss);
         }
         if wheel != 0 {
             self.send(if wheel > 0 {
@@ -159,15 +179,20 @@ impl phone::App for AppState {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
         self.host.input_ext().set_want_text(true);
-        let (volume, keep_warm, idle_minutes) = self.settings();
+        let settings = self.settings();
         self.host.log(
             LogLevel::Info,
-            &format!("phone app opened (keep warm: {keep_warm}, idle: {idle_minutes} min)"),
+            &format!(
+                "phone app opened (keep warm: {}, idle: {} min, app: {}, region: {})",
+                settings.keep_warm, settings.idle_minutes, settings.app, settings.region
+            ),
         );
         self.send(Event::Open {
-            volume,
-            keep_warm,
-            idle_minutes,
+            volume: settings.volume,
+            keep_warm: settings.keep_warm,
+            idle_minutes: settings.idle_minutes,
+            app: settings.app,
+            region: settings.region,
         });
     }
 

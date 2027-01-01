@@ -59,12 +59,18 @@ struct Worker {
     hint_until: Option<Instant>,
     keep_warm: bool,
     idle_minutes: u32,
+    volume: f32,
+    app: u32,
+    region: u32,
+    restart: bool,
     idle_since: Option<Instant>,
 }
 
 struct Process {
     pid: i32,
     socket: PathBuf,
+    apk: PathBuf,
+    region: u32,
 }
 
 struct Connection {
@@ -98,6 +104,10 @@ impl Worker {
             hint_until: None,
             keep_warm: true,
             idle_minutes: 3,
+            volume: 0.8,
+            app: paths::APP_LITE,
+            region: 0,
+            restart: false,
             idle_since: None,
         }
     }
@@ -111,8 +121,10 @@ impl Worker {
                         volume,
                         keep_warm,
                         idle_minutes,
+                        app,
+                        region,
                     }) => {
-                        if self.open(volume, keep_warm, idle_minutes, &rx) {
+                        if self.open(volume, keep_warm, idle_minutes, app, region, &rx) {
                             stop = true;
                             break;
                         }
@@ -135,6 +147,29 @@ impl Worker {
             }
 
             self.tick();
+            if self.restart {
+                self.restart = false;
+                self.host.log(
+                    LogLevel::Info,
+                    "Tinydroid was on its home screen; restarting TikTok",
+                );
+                let (volume, keep_warm, idle_minutes, app, region) = (
+                    self.volume,
+                    self.keep_warm,
+                    self.idle_minutes,
+                    self.app,
+                    self.region,
+                );
+                self.disconnect();
+                self.stop_process();
+                self.clear_frame();
+                if self.shared.open.load(std::sync::atomic::Ordering::Acquire) {
+                    if self.open(volume, keep_warm, idle_minutes, app, region, &rx) {
+                        break;
+                    }
+                    continue;
+                }
+            }
             self.check_modes();
             self.paint_if_needed();
 
@@ -148,8 +183,10 @@ impl Worker {
                     volume,
                     keep_warm,
                     idle_minutes,
+                    app,
+                    region,
                 }) => {
-                    if self.open(volume, keep_warm, idle_minutes, &rx) {
+                    if self.open(volume, keep_warm, idle_minutes, app, region, &rx) {
                         break;
                     }
                 }
@@ -310,10 +347,15 @@ impl Worker {
         volume: f32,
         keep_warm: bool,
         idle_minutes: u32,
+        app: u32,
+        region: u32,
         rx: &Receiver<Event>,
     ) -> bool {
         self.keep_warm = keep_warm;
         self.idle_minutes = idle_minutes.clamp(1, 30);
+        self.volume = volume;
+        self.app = app;
+        self.region = region;
         self.idle_since = None;
         self.last_text_mode = self
             .shared
@@ -325,59 +367,52 @@ impl Worker {
             .load(std::sync::atomic::Ordering::Acquire);
         self.disconnect();
 
-        if self.process.is_some() {
-            let alive = self
-                .process
-                .as_ref()
-                .is_some_and(|process| process_alive(process.pid));
-            if alive {
-                let (pid, socket) = self
-                    .process
-                    .as_ref()
-                    .map_or((0, PathBuf::new()), |process| {
-                        (process.pid, process.socket.clone())
-                    });
-                if let Ok((stream, pending)) = connect(&socket, RESUMED_CONNECT_TIMEOUT) {
-                    let mut conn = Connection::new(stream, pending);
-                    open_audio(self.host, &mut conn, volume);
-                    send_key(&mut conn, tinydroid::KEYCODE_MEDIA_PLAY);
-                    self.conn = Some(conn);
-                    if self.screen_ready {
-                        self.status_visible = false;
-                        self.needs_paint = true;
-                        self.hint_until = Some(Instant::now() + HINT_DURATION);
-                    } else {
-                        self.status_visible = true;
-                        self.needs_paint = false;
-                        self.host.phone().paint(self.app_id, &self.status_buf);
-                    }
-                    self.host
-                        .log(LogLevel::Info, &format!("Tinydroid resumed (pid {pid})"));
-                    return false;
+        let data_dir = PathBuf::from(self.host.data_dir());
+        let mod_dir = PathBuf::from(self.host.mod_dir());
+        let Some(apk) = paths::find_apk(&data_dir, &mod_dir, app) else {
+            self.host.log(LogLevel::Warn, "TikTok APK not found");
+            let detail = [
+                format!("Put {} in the mod data folder:", paths::apk_names(app)),
+                data_dir.display().to_string(),
+                "Or set TIKTOK_APK.".to_string(),
+            ];
+            self.show_status("TikTok APK not found", &detail);
+            return false;
+        };
+        let apk = fs::canonicalize(&apk).unwrap_or(apk);
+
+        if let Some(process) = self.process.as_ref() {
+            let same = process.apk == apk && process.region == region;
+            let pid = process.pid;
+            let socket = process.socket.clone();
+            if same
+                && process_alive(pid)
+                && let Ok((stream, pending)) = connect(&socket, RESUMED_CONNECT_TIMEOUT)
+            {
+                let mut conn = Connection::new(stream, pending);
+                open_audio(self.host, &mut conn, volume);
+                send_key(&mut conn, tinydroid::KEYCODE_MEDIA_PLAY);
+                self.conn = Some(conn);
+                if self.screen_ready {
+                    self.status_visible = false;
+                    self.needs_paint = true;
+                    self.hint_until = Some(Instant::now() + HINT_DURATION);
+                } else {
+                    self.status_visible = true;
+                    self.needs_paint = false;
+                    self.host.phone().paint(self.app_id, &self.status_buf);
                 }
-                self.stop_process();
-                self.clear_frame();
-            } else {
-                self.stop_process();
-                self.clear_frame();
+                self.host
+                    .log(LogLevel::Info, &format!("Tinydroid resumed (pid {pid})"));
+                return false;
             }
+            self.stop_process();
+            self.clear_frame();
         }
 
         self.cursor.reset();
         self.dragging = false;
         self.hint_until = None;
-        let data_dir = PathBuf::from(self.host.data_dir());
-        let mod_dir = PathBuf::from(self.host.mod_dir());
-        let Some(apk) = paths::find_apk(&data_dir, &mod_dir) else {
-            self.host.log(LogLevel::Warn, "TikTok APK not found");
-            let detail = [
-                "Put tiktok.apk in the mod data folder:".to_string(),
-                data_dir.display().to_string(),
-                "Other accepted names: tiktok.xapk, tiktok.apks, tiktok.apkm.".to_string(),
-            ];
-            self.show_status("TikTok APK not found", &detail);
-            return false;
-        };
         let Some(binary) = paths::find_tinydroid(&data_dir, &mod_dir) else {
             self.host.log(LogLevel::Warn, "Tinydroid not found");
             let detail = [
@@ -387,7 +422,6 @@ impl Worker {
             return false;
         };
         let binary = fs::canonicalize(&binary).unwrap_or(binary);
-        let apk = fs::canonicalize(&apk).unwrap_or(apk);
 
         let tinydroid_data = data_dir.join("tinydroid");
         if let Err(error) = fs::create_dir_all(&tinydroid_data) {
@@ -433,13 +467,44 @@ impl Worker {
             }
         };
 
+        let browser_text = match paths::find_browser(&data_dir, &mod_dir)
+            .as_deref()
+            .map(path_text)
+        {
+            Some(Ok(text)) => Some(text.to_string()),
+            Some(Err(_)) => {
+                let detail = ["The bundled browser path is not valid UTF-8.".to_string()];
+                self.show_status("Browser path unavailable", &detail);
+                return false;
+            }
+            None => None,
+        };
+        if let Some(browser) = &browser_text {
+            self.host
+                .log(LogLevel::Info, &format!("web engine: {browser}"));
+        }
+
         self.show_status("TikTok", &["Starting Tinydroid...".to_string()]);
-        let args = [
+        let mut args: Vec<String> = Vec::new();
+        if let Some(browser) = &browser_text {
+            args.push("/usr/bin/env".to_string());
+            args.push(format!("TINYDROID_BROWSER={browser}"));
+        }
+        let (sim, locale) = region_args(region);
+        args.extend([
             binary_text.to_string(),
             "--serve-unix".to_string(),
             socket_text.to_string(),
             "--net".to_string(),
             "--no-stats".to_string(),
+        ]);
+        if let Some(sim) = sim {
+            args.push("--sim".to_string());
+            args.push(sim.to_string());
+        }
+        args.extend([
+            "--locale".to_string(),
+            locale.to_string(),
             "--size".to_string(),
             format!("{}x{}", tinydroid::SCREEN_WIDTH, tinydroid::SCREEN_HEIGHT),
             "--dpi".to_string(),
@@ -447,7 +512,7 @@ impl Worker {
             "--data".to_string(),
             data_text.to_string(),
             apk_text.to_string(),
-        ];
+        ]);
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let started = match self.host.programs().start(&argv, None, 0, true) {
             Ok(started) => started,
@@ -474,7 +539,15 @@ impl Worker {
         spawn_log_reader(started.errors, log_err);
         self.host.log(
             LogLevel::Info,
-            &format!("started {} (pid {pid})", binary.display()),
+            &format!(
+                "started {} (pid {pid}, app: {}, region: {region}, locale: {locale})",
+                binary.display(),
+                if app == paths::APP_REGULAR {
+                    "TikTok"
+                } else {
+                    "TikTok Lite"
+                }
+            ),
         );
 
         let deadline = Instant::now() + CONNECT_TIMEOUT;
@@ -556,6 +629,8 @@ impl Worker {
         self.process = Some(Process {
             pid,
             socket: socket_path,
+            apk,
+            region,
         });
         self.conn = Some(conn);
         self.screen_ready = false;
@@ -593,6 +668,14 @@ impl Worker {
                 let conn = self.conn.as_mut().expect("checked above");
                 conn.poll(self.host, &mut self.fb, now)
             };
+            if poll.app_close {
+                self.host
+                    .log(LogLevel::Info, "Back at app root; closing tile");
+                let _ = self.host.phone().close(self.app_id);
+            }
+            if poll.home {
+                self.restart = true;
+            }
             if let Some(end) = poll.ended {
                 self.disconnect();
                 self.stop_process();
@@ -798,7 +881,12 @@ impl Connection {
                     // The server counts one picture in flight until the viewer acknowledges it.
                     send_text(&mut self.stream, &mut self.out, "ok");
                 }
-                Ok(Some(WsEvent::Text)) | Ok(Some(WsEvent::Pong)) => {}
+                Ok(Some(WsEvent::Text)) => match self.decoder.payload() {
+                    b"appclose" => poll.app_close = true,
+                    b"home" => poll.home = true,
+                    _ => {}
+                },
+                Ok(Some(WsEvent::Pong)) => {}
                 Ok(Some(WsEvent::Ping)) => {
                     let payload = self.decoder.payload().to_vec();
                     self.out.clear();
@@ -828,6 +916,8 @@ impl Connection {
 #[derive(Default)]
 struct Poll {
     dirty: bool,
+    app_close: bool,
+    home: bool,
     ended: Option<End>,
 }
 
@@ -866,6 +956,16 @@ fn send_key(conn: &mut Connection, keycode: u32) {
     send_text(&mut conn.stream, &mut conn.out, &down);
     let up = tinydroid::key(false, keycode);
     send_text(&mut conn.stream, &mut conn.out, &up);
+}
+
+fn region_args(region: u32) -> (Option<&'static str>, &'static str) {
+    match region {
+        0 => (Some("id"), "id-ID"),
+        1 => (Some("us"), "en-US"),
+        2 => (Some("sg"), "en-SG"),
+        3 => (Some("my"), "en-MY"),
+        _ => (None, "en-US"),
+    }
 }
 
 fn connect(path: &Path, wait: Duration) -> Result<(UnixStream, Vec<u8>), String> {
@@ -1014,6 +1114,10 @@ fn stop_process_pid(pid: i32) {
             libc::kill(target, libc::SIGKILL);
         }
     }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while process_alive(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[cfg(test)]
@@ -1021,6 +1125,14 @@ mod tests {
     use super::*;
     use std::io::BufRead;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn region_choices_map_to_sim_and_locale() {
+        assert_eq!(region_args(0), (Some("id"), "id-ID"));
+        assert_eq!(region_args(1), (Some("us"), "en-US"));
+        assert_eq!(region_args(4), (None, "en-US"));
+        assert_eq!(region_args(99), (None, "en-US"));
+    }
 
     #[test]
     fn stop_process_pid_kills_child_processes() {

@@ -3,7 +3,17 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-const APK_NAMES: [&str; 5] = [
+pub const APP_LITE: u32 = 0;
+pub const APP_REGULAR: u32 = 1;
+
+const LITE_NAMES: [&str; 5] = [
+    "tiktok-lite.apkm",
+    "tiktok-lite.apk",
+    "tiktok-lite.xapk",
+    "tiktok-lite.apks",
+    "tiktok-lite.apk+",
+];
+const REGULAR_NAMES: [&str; 5] = [
     "tiktok.apk",
     "tiktok.xapk",
     "tiktok.apks",
@@ -20,9 +30,9 @@ fn env_file(name: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-fn find_apk_in(data_dir: &Path, mod_dir: &Path) -> Option<PathBuf> {
+fn find_apk_in(data_dir: &Path, mod_dir: &Path, names: &[&str]) -> Option<PathBuf> {
     for dir in [data_dir, mod_dir] {
-        for name in APK_NAMES {
+        for name in names {
             let path = dir.join(name);
             if path.is_file() {
                 return Some(path);
@@ -32,8 +42,45 @@ fn find_apk_in(data_dir: &Path, mod_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-pub fn find_apk(data_dir: &Path, mod_dir: &Path) -> Option<PathBuf> {
-    env_file("TIKTOK_APK").or_else(|| find_apk_in(data_dir, mod_dir))
+pub fn find_apk(data_dir: &Path, mod_dir: &Path, app: u32) -> Option<PathBuf> {
+    if let Some(path) = env_file("TIKTOK_APK") {
+        return Some(path);
+    }
+    let names = if app == APP_REGULAR {
+        &REGULAR_NAMES
+    } else {
+        &LITE_NAMES
+    };
+    find_apk_in(data_dir, mod_dir, names)
+}
+
+/// Accepted file names for the selected app, for the status screen.
+pub fn apk_names(app: u32) -> &'static str {
+    if app == APP_REGULAR {
+        "tiktok.apk, tiktok.xapk, tiktok.apks, tiktok.apkm, tiktok.apk+"
+    } else {
+        "tiktok-lite.apkm, tiktok-lite.apk, tiktok-lite.xapk, tiktok-lite.apks, tiktok-lite.apk+"
+    }
+}
+
+/// Chrome/Chromium bundled with the mod, for Tinydroid's in-app web pages.
+pub fn find_browser(data_dir: &Path, mod_dir: &Path) -> Option<PathBuf> {
+    if env::var_os("TINYDROID_BROWSER").is_some() {
+        return None;
+    }
+    for dir in [data_dir, mod_dir] {
+        for rel in [
+            "browser/chrome-linux64/chrome",
+            "browser/chrome/chrome",
+            "browser/chrome",
+        ] {
+            let path = dir.join(rel);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
 }
 
 pub fn find_tinydroid(data_dir: &Path, mod_dir: &Path) -> Option<PathBuf> {
@@ -69,16 +116,28 @@ mod tests {
     }
 
     #[test]
-    fn data_dir_wins_over_mod_dir() {
+    fn selects_the_chosen_app_and_prefers_data_dir() {
         let root = temp_dir("apk");
         let data = root.join("data");
         let module = root.join("mod");
         fs::create_dir_all(&data).unwrap();
         fs::create_dir_all(&module).unwrap();
         fs::write(module.join("tiktok.apk"), b"mod").unwrap();
-        assert_eq!(find_apk_in(&data, &module), Some(module.join("tiktok.apk")));
+        assert_eq!(
+            find_apk(&data, &module, APP_REGULAR),
+            Some(module.join("tiktok.apk"))
+        );
+        assert_eq!(find_apk(&data, &module, APP_LITE), None);
+        fs::write(data.join("tiktok-lite.apkm"), b"lite").unwrap();
+        assert_eq!(
+            find_apk(&data, &module, APP_LITE),
+            Some(data.join("tiktok-lite.apkm"))
+        );
         fs::write(data.join("tiktok.xapk"), b"data").unwrap();
-        assert_eq!(find_apk_in(&data, &module), Some(data.join("tiktok.xapk")));
+        assert_eq!(
+            find_apk(&data, &module, APP_REGULAR),
+            Some(data.join("tiktok.xapk"))
+        );
         let _ = fs::remove_dir_all(root);
     }
 

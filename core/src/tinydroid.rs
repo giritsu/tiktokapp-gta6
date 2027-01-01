@@ -42,7 +42,7 @@ pub fn touch(phase: TouchPhase, x: u32, y: u32) -> String {
 }
 
 pub fn key(down: bool, keycode: u32) -> String {
-    format!("k {} {keycode} 0", u8::from(down))
+    format!("k {} {keycode} 0", u8::from(!down))
 }
 
 pub fn text(s: &str) -> String {
@@ -283,8 +283,8 @@ mod tests {
         assert_eq!(touch(TouchPhase::Move, 1, 2), "t 2 1 2");
         assert_eq!(touch(TouchPhase::Up, 3, 4), "t 1 3 4");
         assert_eq!(touch(TouchPhase::Cancel, 5, 6), "t 3 5 6");
-        assert_eq!(key(true, KEYCODE_ENTER), "k 1 66 0");
-        assert_eq!(key(false, KEYCODE_BACK), "k 0 4 0");
+        assert_eq!(key(true, KEYCODE_ENTER), "k 0 66 0");
+        assert_eq!(key(false, KEYCODE_BACK), "k 1 4 0");
         assert_eq!(text("hello world"), "x hello world");
     }
 
