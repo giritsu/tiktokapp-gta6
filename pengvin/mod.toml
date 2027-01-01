@@ -1,7 +1,7 @@
-name = "TikTok Lite"
+name = "TikTok App"
 version = "0.1.0"
-author = "tiktok-mod contributors"
-description = "Runs TikTok Lite in Tinydroid and shows it as an app on the in-game phone."
+author = "giritsu"
+description = "Runs TikTok in Tinydroid and shows it as an app on the in-game phone."
 library = "libtiktok.so"
 abi = "1.7"
 network = true

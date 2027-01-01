@@ -14,6 +14,6 @@ install -m 0644 "$here/pengvin/mod.toml" "$dest/mod.toml"
 install -m 0644 "$here/target/release/libtiktok.so" "$dest/libtiktok.so"
 
 echo "Installed to $dest"
-echo "Enable TikTok Lite in PengVIn Launcher -> Mods."
+echo "Enable TikTok App in PengVIn Launcher -> Mods."
 echo "Put the TikTok Lite APKM at: $data/tiktok-lite.apkm"
 echo "Put Tinydroid at:            $data/tinydroid/tinydroid (image/ beside it)"

@@ -109,7 +109,7 @@ impl NativeMod for TikTokMod {
         let pixels = icon::render();
         let listing = Listing {
             key: "tiktok",
-            name: "TikTok Lite",
+            name: "TikTok App",
             icon: Some((icon::SIZE, icon::SIZE, &pixels)),
             flags: 0,
             ..Listing::default()

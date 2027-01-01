@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without v (for example 0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: tests
+    runs-on: ubuntu-latest
+    env:
+      TINYDROID_DEPS_TAG: tinydroid-deps-0.11.5
+      TINYDROID_DEPS_ASSET: tinydroid-linux-x64.tar.gz
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Validate and set version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/set-version.py "$VERSION"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - name: Build release library on Ubuntu 22.04 for glibc compatibility
+        run: |
+          docker run --rm \
+            -v "$PWD":/src \
+            -w /src \
+            -e DEBIAN_FRONTEND=noninteractive \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            ubuntu:22.04 \
+            bash -c '
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev
+              curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1
+              . "$HOME/.cargo/env"
+              rustup default 1.100.1
+              cargo build --release -p tiktok-pengvin
+              chown -R "$HOST_UID:$HOST_GID" /src
+            '
+
+      - name: Download patched Tinydroid dependency
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p deps
+          gh release download "$TINYDROID_DEPS_TAG" \
+            --repo "${{ github.repository }}" \
+            --pattern "$TINYDROID_DEPS_ASSET" \
+            --dir deps
+          tar -xzf "deps/$TINYDROID_DEPS_ASSET" -C deps
+          test -x deps/tinydroid/tinydroid
+          test -f deps/tinydroid/LICENSE
+          test -f deps/tinydroid/NOTICE
+
+      - name: Package release bundle
+        env:
+          VERSION: ${{ inputs.version }}
+          SOURCE_URL: https://github.com/${{ github.repository }}/tree/v${{ inputs.version }}
+        run: scripts/package-release.sh "$VERSION" dist --tinydroid deps/tinydroid
+
+      - name: Commit version bump and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          tag="v${VERSION}"
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "Tag ${tag} already exists locally; refusing to overwrite." >&2
+            exit 1
+          fi
+          if gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "Release ${tag} already exists; refusing to overwrite." >&2
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock pengvin/mod.toml
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: release v${VERSION}"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
+          notes="$(mktemp)"
+          cat > "$notes" <<EOF
+          ## TikTok App for PengVIn ${tag}
+
+          Download \`tiktok-app-${VERSION}-linux-x64.tar.gz\`, extract it, and run:
+
+          \`\`\`sh
+          tar -xzf tiktok-app-${VERSION}-linux-x64.tar.gz
+          cd tiktok-app-${VERSION}-linux-x64
+          ./install.sh --apk /path/to/tiktok-lite.apkm
+          \`\`\`
+
+          The bundle includes the mod and the patched Tinydroid build. \`install.sh\` installs both without deleting existing TikTok data, downloads Chrome for Testing if no system Chrome/Chromium is found (unless \`--no-browser\` is passed), and copies the supplied TikTok Lite package. The TikTok Lite APK is not included for licensing reasons; omit \`--apk\` if it is already installed.
+
+          Enable **TikTok App** in PengVIn Launcher -> Mods, then restart PengVIn/game if running.
+
+          Licenses and required notices are in \`THIRD-PARTY-NOTICES.md\` and \`licenses/\`.
+          EOF
+
+          gh release create "$tag" \
+            "dist/tiktok-app-${VERSION}-linux-x64.tar.gz" \
+            "dist/SHA256SUMS" \
+            --repo "${{ github.repository }}" \
+            --target "$(git rev-parse HEAD)" \
+            --title "TikTok App for PengVIn ${tag}" \
+            --notes-file "$notes"

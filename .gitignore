@@ -1,2 +1,4 @@
 /target
+/dist
+/deps
 **/*.rs.bk
