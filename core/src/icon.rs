@@ -1,4 +1,5 @@
-//! TikTok phone tile icon: the launcher icon from TikTok 48.3.3 at 128 px RGBA.
+//! TikTok phone tile icon: TikTok Lite's launcher icon at 128 px RGBA, clipped round for the
+//! GTA VI phone grid.
 
 /// Icon side in RGBA pixels.
 pub const SIZE: u32 = 128;
@@ -23,6 +24,10 @@ mod tests {
         };
         assert_eq!(at(0, 0)[3], 0);
         assert_eq!(at(SIZE - 1, SIZE - 1)[3], 0);
+        assert_eq!(at(SIZE - 1, 0)[3], 0);
+        assert_eq!(at(0, SIZE - 1)[3], 0);
+        assert_eq!(at(64, 0)[3], 255);
+        assert_eq!(at(0, 64)[3], 255);
         assert_eq!(at(64, 64)[3], 255);
         let (mut white, mut red, mut cyan) = (0, 0, 0);
         for pixel in pixels.as_chunks::<4>().0 {

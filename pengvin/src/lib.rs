@@ -1,6 +1,7 @@
 //! TikTok phone app for PengVIn, backed by Tinydroid.
 
 mod app;
+mod hints;
 mod paths;
 mod worker;
 
@@ -13,6 +14,7 @@ use std::time::Instant;
 use pengvin_mod::actions::{ActionId, KeyChord, PadChord};
 use pengvin_mod::config::ConfigId;
 use pengvin_mod::input::{PAD_RIGHT_SHOULDER, VK_F8};
+use pengvin_mod::overlay::Overlay;
 use pengvin_mod::phone::Listing;
 use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 use tiktok_core::icon;
@@ -78,6 +80,7 @@ unsafe extern "C" fn on_toggle_swipe(user: usize, _id: ActionId) {
 
 impl NativeMod for TikTokMod {
     const HAS_MOUSE_LISTENER: bool = true;
+    const HAS_OVERLAY: bool = true;
 
     fn init(host: Host) -> Result<Self, String> {
         let (events, rx) = mpsc::channel();
@@ -196,6 +199,13 @@ impl NativeMod for TikTokMod {
 
     fn on_mouse(&self, buttons: u8, dx: i32, dy: i32, wheel: i32) -> bool {
         self.app.on_mouse(buttons, dx, dy, wheel)
+    }
+
+    fn overlay(&self, surface: &Overlay) {
+        if self.app.shared.open.load(Ordering::Acquire) {
+            let text_mode = self.app.shared.text_mode.load(Ordering::Acquire);
+            hints::draw(surface, text_mode);
+        }
     }
 
     fn shutdown(&self) {

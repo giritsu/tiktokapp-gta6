@@ -47,7 +47,7 @@ The mod declares `network = true`, so PengVIn shows **Uses the internet.** on th
 
 The phone screen stays 512×1024, the size PengVIn gives phone apps. Tinydroid runs at 228 dpi so Android lays TikTok out as a normal 360 dp wide phone instead of the cramped 256 dp layout at 320 dpi.
 
-The phone screen shows a touch cursor ring. The first four seconds after the screen appears show the shortcut hints, and a strip at the bottom marks swipe mode and text mode. TikTok's login screen has nothing to scroll; swipes scroll lists and the feed. While the tile is open the mod blocks game keys, so typing letters such as `M` does not open the game map or trigger other game controls; phone keys and PengVIn hotkeys still work.
+The phone screen shows a touch cursor ring. While the tile is open, the HUD lists the key prompts at the right in the game's Indonesian wording: `PILIH`, `SERET`, `GULIR`, `GESER`, `KETIK`, `KEMBALI`, `KELUAR`. In text mode the list switches to `KIRIM`, `HAPUS`, `SELESAI`. A strip at the bottom of the phone marks swipe mode and text mode. TikTok's login screen has nothing to scroll; swipes scroll lists and the feed. While the tile is open the mod blocks game keys, so typing letters such as `M` does not open the game map or trigger other game controls; phone keys and PengVIn hotkeys still work.
 
 Click a text field and type: typed characters go to the focused Android field whenever the tile is open. Typing switches to text mode automatically, so Backspace deletes, Enter submits, and Left/Right moves the text cursor. Tab (or gamepad Y) leaves text mode to return the arrow keys to the pointer or feed. While pointer or swipe mode is active, the arrow keys and W/A/S/D also move the phone; switch to text mode to keep them from moving the pointer or scrolling while editing.
 
@@ -72,7 +72,7 @@ Keys and gamepad:
 | Wheel | previous / next video | previous / next video | previous / next video |
 | Letter keys | type into the focused field | type into the focused field | type into the focused field |
 
-Back goes to Android first. Tinydroid turns a root Back into closing the tile instead of dropping to the emulator home screen; if TikTok ignores Back at a root screen, a second Back press within 600 ms closes the tile. If Tinydroid is found on its own home screen when the tile opens, the worker restarts TikTok instead of showing a dead emulator home.
+Back goes to Android first. Tinydroid turns a root Back into closing the tile instead of dropping to the emulator home screen; if TikTok ignores Back at a root screen, a second Back press within 600 ms closes the tile. Once the chosen app is installed, the worker starts Tinydroid with `--open /data/app/<package>` so TikTok opens directly without showing the Tinydroid home screen. The first launch of a new package unpacks its archive once; after that the installed app is opened directly. If Tinydroid is found on its own home screen when the tile opens, the worker restarts TikTok instead of showing a dead emulator home.
 
 The swipe mode action is bound to F8 and the right shoulder button by default. Rebind it under PengVIn hotkeys if needed. While the tile is open, mouse input is captured by the phone so the game camera does not turn.
 
@@ -111,4 +111,4 @@ The swipe mode action is bound to F8 and the right shoulder button by default. R
 - TikTok's identity verification during login runs in an in-app web page. If the bundled browser is missing and the computer has no Chrome/Chromium, Continue shows "No internet connection" and returns to the login page even though native TikTok requests work.
 - Tinydroid allows one device per computer, so close other Tinydroid instances before opening the tile.
 - The tile is upright only. Landscape video rotation is not wired to the phone rotation key.
-- The first open installs the archive and does a cold start of Tinydroid and TikTok Lite, which can take several seconds. Later opens reconnect to the warm process.
+- The first open of a new package installs the archive and does a cold start of Tinydroid and TikTok Lite, which can take several seconds while the archive unpacks. Later opens launch the installed app directly and reconnect to the warm process.

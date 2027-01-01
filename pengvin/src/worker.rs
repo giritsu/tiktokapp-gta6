@@ -29,10 +29,8 @@ const IDLE_WAIT: Duration = Duration::from_millis(50);
 const LOG_FILE: &str = "tinydroid.log";
 const SOCKET_FILE: &str = "tinydroid.sock";
 const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
-const TEXT_MODE_BANNER: &str = "Text mode: Tab or pad Y to leave";
-const SWIPE_MODE_BANNER: &str = "Swipe mode: Up/Down scrolls";
-const POINTER_HINT: &str = "Type to input. Wheel scrolls. Tab text";
-const HINT_DURATION: Duration = Duration::from_secs(4);
+const TEXT_MODE_BANNER: &str = "Mode teks: Tab atau Y untuk keluar";
+const SWIPE_MODE_BANNER: &str = "Mode geser: Atas/Bawah gulir";
 
 pub fn run(host: Host, app_id: u32, rx: Receiver<Event>, shared: Arc<Shared>) {
     let mut worker = Worker::new(host, app_id, shared);
@@ -56,7 +54,6 @@ struct Worker {
     last_swipe_mode: bool,
     cursor: Cursor,
     dragging: bool,
-    hint_until: Option<Instant>,
     keep_warm: bool,
     idle_minutes: u32,
     volume: f32,
@@ -101,7 +98,6 @@ impl Worker {
             last_swipe_mode: false,
             cursor: Cursor::new(),
             dragging: false,
-            hint_until: None,
             keep_warm: true,
             idle_minutes: 3,
             volume: 0.8,
@@ -206,7 +202,6 @@ impl Worker {
         match event {
             Event::Open { .. } => false,
             Event::Close => {
-                self.hint_until = None;
                 self.disconnect();
                 let alive = self
                     .process
@@ -332,15 +327,6 @@ impl Worker {
         }
     }
 
-    fn expire_hint(&mut self, now: Instant) {
-        if self.hint_until.is_some_and(|until| now >= until) {
-            self.hint_until = None;
-            if self.conn.is_some() && self.screen_ready && !self.status_visible {
-                self.needs_paint = true;
-            }
-        }
-    }
-
     /// Starts Tinydroid or reconnects to the warm process. Returns true when shutdown was requested.
     fn open(
         &mut self,
@@ -396,7 +382,6 @@ impl Worker {
                 if self.screen_ready {
                     self.status_visible = false;
                     self.needs_paint = true;
-                    self.hint_until = Some(Instant::now() + HINT_DURATION);
                 } else {
                     self.status_visible = true;
                     self.needs_paint = false;
@@ -412,7 +397,6 @@ impl Worker {
 
         self.cursor.reset();
         self.dragging = false;
-        self.hint_until = None;
         let Some(binary) = paths::find_tinydroid(&data_dir, &mod_dir) else {
             self.host.log(LogLevel::Warn, "Tinydroid not found");
             let detail = [
@@ -485,6 +469,7 @@ impl Worker {
         }
 
         self.show_status("TikTok", &["Starting Tinydroid...".to_string()]);
+        let installed = installed_guest_path(&tinydroid_data, app);
         let mut args: Vec<String> = Vec::new();
         if let Some(browser) = &browser_text {
             args.push("/usr/bin/env".to_string());
@@ -511,8 +496,13 @@ impl Worker {
             tinydroid::SCREEN_DPI.to_string(),
             "--data".to_string(),
             data_text.to_string(),
-            apk_text.to_string(),
         ]);
+        if let Some(guest) = &installed {
+            args.push("--open".to_string());
+            args.push(guest.clone());
+        } else {
+            args.push(apk_text.to_string());
+        }
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let started = match self.host.programs().start(&argv, None, 0, true) {
             Ok(started) => started,
@@ -540,12 +530,17 @@ impl Worker {
         self.host.log(
             LogLevel::Info,
             &format!(
-                "started {} (pid {pid}, app: {}, region: {region}, locale: {locale})",
+                "started {} (pid {pid}, app: {}, region: {region}, locale: {locale}, {})",
                 binary.display(),
                 if app == paths::APP_REGULAR {
                     "TikTok"
                 } else {
                     "TikTok Lite"
+                },
+                if installed.is_some() {
+                    "installed app"
+                } else {
+                    "install archive"
                 }
             ),
         );
@@ -643,7 +638,6 @@ impl Worker {
 
     fn tick(&mut self) {
         let now = Instant::now();
-        self.expire_hint(now);
         if self
             .process
             .as_ref()
@@ -695,9 +689,6 @@ impl Worker {
                 return;
             }
             if poll.dirty {
-                if !self.screen_ready {
-                    self.hint_until = Some(now + HINT_DURATION);
-                }
                 self.screen_ready = true;
                 self.status_visible = false;
                 self.needs_paint = true;
@@ -755,11 +746,8 @@ impl Worker {
         } else {
             let (x, y) = self.cursor.position();
             screen::draw_cursor(&mut self.present, x, y);
-            let hint = self.hint_until.is_some_and(|until| Instant::now() < until);
             if swipe_mode {
                 screen::draw_banner(&mut self.present, SWIPE_MODE_BANNER);
-            } else if hint {
-                screen::draw_banner(&mut self.present, POINTER_HINT);
             }
         }
         self.host.phone().paint(self.app_id, &self.present);
@@ -778,7 +766,6 @@ impl Worker {
         self.screen_ready = false;
         self.status_visible = false;
         self.needs_paint = false;
-        self.hint_until = None;
         self.fb.clear();
     }
 
@@ -958,6 +945,25 @@ fn send_key(conn: &mut Connection, keycode: u32) {
     send_text(&mut conn.stream, &mut conn.out, &up);
 }
 
+const LITE_PACKAGE: &str = "com.zhiliaoapp.musically.go";
+const REGULAR_PACKAGE: &str = "com.zhiliaoapp.musically";
+
+fn installed_guest_path(tinydroid_data: &Path, app: u32) -> Option<String> {
+    let package = if app == paths::APP_REGULAR {
+        REGULAR_PACKAGE
+    } else {
+        LITE_PACKAGE
+    };
+    let data_app = tinydroid_data.join("data/app");
+    if data_app.join(package).join("base.apk").is_file() {
+        Some(format!("/data/app/{package}"))
+    } else if data_app.join(format!("{package}.apk")).is_file() {
+        Some(format!("/data/app/{package}.apk"))
+    } else {
+        None
+    }
+}
+
 fn region_args(region: u32) -> (Option<&'static str>, &'static str) {
     match region {
         0 => (Some("id"), "id-ID"),
@@ -1125,6 +1131,41 @@ mod tests {
     use super::*;
     use std::io::BufRead;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn installed_apps_use_the_direct_open_path() {
+        let root =
+            std::env::temp_dir().join(format!("tiktok-worker-installed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/app/com.zhiliaoapp.musically.go")).unwrap();
+        fs::write(
+            root.join("data/app/com.zhiliaoapp.musically.go/base.apk"),
+            b"apk",
+        )
+        .unwrap();
+        assert_eq!(
+            installed_guest_path(&root, paths::APP_LITE).as_deref(),
+            Some("/data/app/com.zhiliaoapp.musically.go")
+        );
+        assert_eq!(installed_guest_path(&root, paths::APP_REGULAR), None);
+        fs::create_dir_all(root.join("data/app/com.zhiliaoapp.musically")).unwrap();
+        fs::write(
+            root.join("data/app/com.zhiliaoapp.musically/base.apk"),
+            b"apk",
+        )
+        .unwrap();
+        assert_eq!(
+            installed_guest_path(&root, paths::APP_REGULAR).as_deref(),
+            Some("/data/app/com.zhiliaoapp.musically")
+        );
+        fs::remove_dir_all(root.join("data/app/com.zhiliaoapp.musically")).unwrap();
+        fs::write(root.join("data/app/com.zhiliaoapp.musically.apk"), b"apk").unwrap();
+        assert_eq!(
+            installed_guest_path(&root, paths::APP_REGULAR).as_deref(),
+            Some("/data/app/com.zhiliaoapp.musically.apk")
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn region_choices_map_to_sim_and_locale() {
