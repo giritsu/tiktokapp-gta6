@@ -26,6 +26,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const RESUMED_CONNECT_TIMEOUT: Duration = Duration::from_millis(600);
 const ACTIVE_WAIT: Duration = Duration::from_millis(3);
 const IDLE_WAIT: Duration = Duration::from_millis(50);
+const PROCESS_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const LOG_FILE: &str = "tinydroid.log";
 const SOCKET_FILE: &str = "tinydroid.sock";
 const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
@@ -59,8 +60,10 @@ struct Worker {
     volume: f32,
     app: u32,
     region: u32,
+    logging: bool,
     restart: bool,
     idle_since: Option<Instant>,
+    last_process_check: Instant,
 }
 
 struct Process {
@@ -68,6 +71,7 @@ struct Process {
     socket: PathBuf,
     apk: PathBuf,
     region: u32,
+    logging: bool,
 }
 
 struct Connection {
@@ -103,8 +107,16 @@ impl Worker {
             volume: 0.8,
             app: paths::APP_LITE,
             region: 0,
+            logging: false,
             restart: false,
             idle_since: None,
+            last_process_check: Instant::now(),
+        }
+    }
+
+    fn log(&self, level: LogLevel, message: &str) {
+        if self.logging {
+            self.host.log(level, message);
         }
     }
 
@@ -145,7 +157,7 @@ impl Worker {
             self.tick();
             if self.restart {
                 self.restart = false;
-                self.host.log(
+                self.log(
                     LogLevel::Info,
                     "Tinydroid was on its home screen; restarting TikTok",
                 );
@@ -337,11 +349,16 @@ impl Worker {
         region: u32,
         rx: &Receiver<Event>,
     ) -> bool {
+        let logging = self
+            .shared
+            .logging
+            .load(std::sync::atomic::Ordering::Acquire);
         self.keep_warm = keep_warm;
         self.idle_minutes = idle_minutes.clamp(1, 30);
         self.volume = volume;
         self.app = app;
         self.region = region;
+        self.logging = logging;
         self.idle_since = None;
         self.last_text_mode = self
             .shared
@@ -356,7 +373,7 @@ impl Worker {
         let data_dir = PathBuf::from(self.host.data_dir());
         let mod_dir = PathBuf::from(self.host.mod_dir());
         let Some(apk) = paths::find_apk(&data_dir, &mod_dir, app) else {
-            self.host.log(LogLevel::Warn, "TikTok APK not found");
+            self.log(LogLevel::Warn, "TikTok APK not found");
             let detail = [
                 format!("Put {} in the mod data folder:", paths::apk_names(app)),
                 data_dir.display().to_string(),
@@ -368,7 +385,7 @@ impl Worker {
         let apk = fs::canonicalize(&apk).unwrap_or(apk);
 
         if let Some(process) = self.process.as_ref() {
-            let same = process.apk == apk && process.region == region;
+            let same = process.apk == apk && process.region == region && process.logging == logging;
             let pid = process.pid;
             let socket = process.socket.clone();
             if same
@@ -376,7 +393,7 @@ impl Worker {
                 && let Ok((stream, pending)) = connect(&socket, RESUMED_CONNECT_TIMEOUT)
             {
                 let mut conn = Connection::new(stream, pending);
-                open_audio(self.host, &mut conn, volume);
+                open_audio(self.host, &mut conn, volume, logging);
                 send_key(&mut conn, tinydroid::KEYCODE_MEDIA_PLAY);
                 self.conn = Some(conn);
                 if self.screen_ready {
@@ -387,8 +404,7 @@ impl Worker {
                     self.needs_paint = false;
                     self.host.phone().paint(self.app_id, &self.status_buf);
                 }
-                self.host
-                    .log(LogLevel::Info, &format!("Tinydroid resumed (pid {pid})"));
+                self.log(LogLevel::Info, &format!("Tinydroid resumed (pid {pid})"));
                 return false;
             }
             self.stop_process();
@@ -398,7 +414,7 @@ impl Worker {
         self.cursor.reset();
         self.dragging = false;
         let Some(binary) = paths::find_tinydroid(&data_dir, &mod_dir) else {
-            self.host.log(LogLevel::Warn, "Tinydroid not found");
+            self.log(LogLevel::Warn, "Tinydroid not found");
             let detail = [
                 "Extract a Tinydroid release into the mod folder under tinydroid/, add tinydroid to PATH, or set TINYDROID_BIN.".to_string(),
             ];
@@ -409,8 +425,7 @@ impl Worker {
 
         let tinydroid_data = data_dir.join("tinydroid");
         if let Err(error) = fs::create_dir_all(&tinydroid_data) {
-            self.host
-                .log(LogLevel::Error, &format!("create data dir: {error}"));
+            self.log(LogLevel::Error, &format!("create data dir: {error}"));
             let detail = [
                 format!("Could not create {}:", tinydroid_data.display()),
                 error.to_string(),
@@ -421,21 +436,27 @@ impl Worker {
         let socket_path = data_dir.join(SOCKET_FILE);
         let _ = fs::remove_file(&socket_path);
         let log_path = data_dir.join(LOG_FILE);
-        let log = match open_log(&log_path) {
-            Ok(file) => file,
-            Err(error) => {
-                let detail = [format!("Could not open {}: {error}", log_path.display())];
-                self.show_status("Log file unavailable", &detail);
-                return false;
+        let log_hint = log_hint(&data_dir, logging);
+        let log = if logging {
+            match open_log(&log_path) {
+                Ok(file) => Some(file),
+                Err(error) => {
+                    let detail = [format!("Could not open {}: {error}", log_path.display())];
+                    self.show_status("Log file unavailable", &detail);
+                    return false;
+                }
             }
+        } else {
+            None
         };
-        let log_err = match log.try_clone() {
-            Ok(file) => file,
-            Err(error) => {
+        let log_err = match log.as_ref().map(File::try_clone) {
+            Some(Ok(file)) => Some(file),
+            Some(Err(error)) => {
                 let detail = [format!("Could not open {}: {error}", log_path.display())];
                 self.show_status("Log file unavailable", &detail);
                 return false;
             }
+            None => None,
         };
         let (binary_text, socket_text, data_text, apk_text) = match (
             path_text(&binary),
@@ -464,8 +485,7 @@ impl Worker {
             None => None,
         };
         if let Some(browser) = &browser_text {
-            self.host
-                .log(LogLevel::Info, &format!("web engine: {browser}"));
+            self.log(LogLevel::Info, &format!("web engine: {browser}"));
         }
 
         self.show_logo();
@@ -482,6 +502,8 @@ impl Worker {
             socket_text.to_string(),
             "--net".to_string(),
             "--no-stats".to_string(),
+            "--log".to_string(),
+            if logging { "4" } else { "8" }.to_string(),
         ]);
         if let Some(sim) = sim {
             args.push("--sim".to_string());
@@ -507,19 +529,14 @@ impl Worker {
         let started = match self.host.programs().start(&argv, None, 0, true) {
             Ok(started) => started,
             Err(error) => {
-                self.host
-                    .log(LogLevel::Error, &format!("start Tinydroid: {error}"));
+                self.log(LogLevel::Error, &format!("start Tinydroid: {error}"));
                 let hint = match error.raw_os_error() {
                     Some(code) if code == libc::EACCES || code == libc::ENETUNREACH => {
                         "Restart PengVIn with TikTok enabled so its network helper starts."
                     }
                     _ => "Check the Tinydroid binary and the log.",
                 };
-                let detail = [
-                    error.to_string(),
-                    hint.to_string(),
-                    format!("Log: {}", log_path.display()),
-                ];
+                let detail = [error.to_string(), hint.to_string(), log_hint.clone()];
                 self.show_status("Tinydroid did not start", &detail);
                 return false;
             }
@@ -527,7 +544,7 @@ impl Worker {
         let pid = started.pid as i32;
         spawn_log_reader(started.output, log);
         spawn_log_reader(started.errors, log_err);
-        self.host.log(
+        self.log(
             LogLevel::Info,
             &format!(
                 "started {} (pid {pid}, app: {}, region: {region}, locale: {locale}, {})",
@@ -552,7 +569,7 @@ impl Worker {
                     Event::Close => {
                         stop_process_pid(pid);
                         let _ = fs::remove_file(&socket_path);
-                        self.host.log(LogLevel::Info, "start cancelled");
+                        self.log(LogLevel::Info, "start cancelled");
                         return false;
                     }
                     Event::Shutdown => {
@@ -565,9 +582,9 @@ impl Worker {
             }
             if !process_alive(pid) {
                 let exit = "Tinydroid exited before the screen was ready.".to_string();
-                self.host.log(LogLevel::Error, &exit);
+                self.log(LogLevel::Error, &exit);
                 let _ = fs::remove_file(&socket_path);
-                let detail = [exit, format!("Log: {}", log_path.display())];
+                let detail = [exit, log_hint.clone()];
                 self.show_status("Tinydroid stopped", &detail);
                 return false;
             }
@@ -577,9 +594,8 @@ impl Worker {
                     Err(error) => {
                         stop_process_pid(pid);
                         let _ = fs::remove_file(&socket_path);
-                        self.host
-                            .log(LogLevel::Error, &format!("screen handshake: {error}"));
-                        let detail = [error, format!("Log: {}", log_path.display())];
+                        self.log(LogLevel::Error, &format!("screen handshake: {error}"));
+                        let detail = [error, log_hint.clone()];
                         self.show_status("Tinydroid screen handshake failed", &detail);
                         return false;
                     }
@@ -588,11 +604,10 @@ impl Worker {
             if Instant::now() >= deadline {
                 stop_process_pid(pid);
                 let _ = fs::remove_file(&socket_path);
-                self.host
-                    .log(LogLevel::Error, "timed out waiting for the screen socket");
+                self.log(LogLevel::Error, "timed out waiting for the screen socket");
                 let detail = [
                     "The screen socket did not open in time.".to_string(),
-                    format!("Log: {}", log_path.display()),
+                    log_hint.clone(),
                 ];
                 self.show_status("Tinydroid is not responding", &detail);
                 return false;
@@ -601,7 +616,7 @@ impl Worker {
                 Ok(Event::Close) => {
                     stop_process_pid(pid);
                     let _ = fs::remove_file(&socket_path);
-                    self.host.log(LogLevel::Info, "start cancelled");
+                    self.log(LogLevel::Info, "start cancelled");
                     return false;
                 }
                 Ok(Event::Shutdown) => {
@@ -620,41 +635,46 @@ impl Worker {
         };
 
         let mut conn = Connection::new(stream, pending);
-        open_audio(self.host, &mut conn, volume);
+        open_audio(self.host, &mut conn, volume, logging);
         self.process = Some(Process {
             pid,
             socket: socket_path,
             apk,
             region,
+            logging,
         });
         self.conn = Some(conn);
         self.screen_ready = false;
         self.status_visible = true;
         self.needs_paint = false;
-        self.host
-            .log(LogLevel::Info, &format!("screen connected (pid {pid})"));
+        self.log(LogLevel::Info, &format!("screen connected (pid {pid})"));
         false
     }
 
     fn tick(&mut self) {
         let now = Instant::now();
-        if self
-            .process
-            .as_ref()
-            .is_some_and(|process| !process_alive(process.pid))
-        {
-            let active = self.conn.is_some();
-            let exit = "Tinydroid stopped.".to_string();
-            self.disconnect();
-            self.stop_process();
-            if active {
-                self.host.log(LogLevel::Warn, &exit);
-                let detail = [exit, self.log_line()];
-                self.show_status("Tinydroid stopped", &detail);
-            } else {
-                self.clear_frame();
+        // Reading /proc every poll loop is wasteful. The socket reports a dead process
+        // at once; this slower check catches a stopped idle process.
+        if now.saturating_duration_since(self.last_process_check) >= PROCESS_CHECK_INTERVAL {
+            self.last_process_check = now;
+            if self
+                .process
+                .as_ref()
+                .is_some_and(|process| !process_alive(process.pid))
+            {
+                let active = self.conn.is_some();
+                let exit = "Tinydroid stopped.".to_string();
+                self.disconnect();
+                self.stop_process();
+                if active {
+                    self.log(LogLevel::Warn, &exit);
+                    let detail = [exit, self.log_line()];
+                    self.show_status("Tinydroid stopped", &detail);
+                } else {
+                    self.clear_frame();
+                }
+                return;
             }
-            return;
         }
 
         if self.conn.is_some() {
@@ -663,8 +683,7 @@ impl Worker {
                 conn.poll(self.host, &mut self.fb, now)
             };
             if poll.app_close {
-                self.host
-                    .log(LogLevel::Info, "Back at app root; closing tile");
+                self.log(LogLevel::Info, "Back at app root; closing tile");
                 let _ = self.host.phone().close(self.app_id);
             }
             if poll.home {
@@ -676,12 +695,12 @@ impl Worker {
                 let log_line = self.log_line();
                 match end {
                     End::Disconnected => {
-                        self.host.log(LogLevel::Warn, "screen connection closed");
+                        self.log(LogLevel::Warn, "screen connection closed");
                         let detail = ["The screen connection closed.".to_string(), log_line];
                         self.show_status("Tinydroid disconnected", &detail);
                     }
                     End::Protocol(text) => {
-                        self.host.log(LogLevel::Error, &text);
+                        self.log(LogLevel::Error, &text);
                         let detail = [text, log_line];
                         self.show_status("Unreadable screen update", &detail);
                     }
@@ -704,8 +723,7 @@ impl Worker {
             if expired {
                 self.stop_process();
                 self.clear_frame();
-                self.host
-                    .log(LogLevel::Info, "Tinydroid stopped after idle timeout");
+                self.log(LogLevel::Info, "Tinydroid stopped after idle timeout");
             }
         }
     }
@@ -797,7 +815,7 @@ impl Worker {
         if let Some(process) = self.process.take() {
             if process_alive(process.pid) {
                 stop_process_pid(process.pid);
-                self.host.log(LogLevel::Info, "Tinydroid stopped");
+                self.log(LogLevel::Info, "Tinydroid stopped");
             }
             let _ = fs::remove_file(&process.socket);
         }
@@ -811,10 +829,7 @@ impl Worker {
     }
 
     fn log_line(&self) -> String {
-        format!(
-            "Log: {}",
-            PathBuf::from(self.host.data_dir()).join(LOG_FILE).display()
-        )
+        log_hint(Path::new(self.host.data_dir()), self.logging)
     }
 }
 
@@ -872,9 +887,10 @@ impl Connection {
                             return poll;
                         }
                         poll.dirty = true;
+                        // The server counts one picture in flight until the viewer acknowledges it.
+                        // Audio chunks are not counted and need no acknowledgement.
+                        send_text(&mut self.stream, &mut self.out, "ok");
                     }
-                    // The server counts one picture in flight until the viewer acknowledges it.
-                    send_text(&mut self.stream, &mut self.out, "ok");
                 }
                 Ok(Some(WsEvent::Text)) => match self.decoder.payload() {
                     b"appclose" => poll.app_close = true,
@@ -921,7 +937,7 @@ enum End {
     Protocol(String),
 }
 
-fn open_audio(host: Host, conn: &mut Connection, volume: f32) {
+fn open_audio(host: Host, conn: &mut Connection, volume: f32, logging: bool) {
     if volume <= 0.001 {
         return;
     }
@@ -933,10 +949,14 @@ fn open_audio(host: Host, conn: &mut Connection, volume: f32) {
             conn.audio = Some(handle);
             send_text(&mut conn.stream, &mut conn.out, "sound");
         }
-        None => host.log(
-            LogLevel::Warn,
-            "audio stream unavailable; continuing without sound",
-        ),
+        None => {
+            if logging {
+                host.log(
+                    LogLevel::Warn,
+                    "audio stream unavailable; continuing without sound",
+                );
+            }
+        }
     }
 }
 
@@ -1002,7 +1022,7 @@ fn path_text(path: &Path) -> Result<&str, String> {
         .ok_or_else(|| format!("Path is not valid UTF-8: {}", path.display()))
 }
 
-fn spawn_log_reader(mut pipe: File, mut log: File) {
+fn spawn_log_reader(mut pipe: File, mut log: Option<File>) {
     let _ = std::thread::Builder::new()
         .name("tiktok-log".to_string())
         .spawn(move || {
@@ -1011,7 +1031,11 @@ fn spawn_log_reader(mut pipe: File, mut log: File) {
                 match pipe.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let _ = log.write_all(&buf[..n]);
+                        // Drain output even when logging is off so Tinydroid never
+                        // blocks on a full pipe.
+                        if let Some(file) = log.as_mut() {
+                            let _ = file.write_all(&buf[..n]);
+                        }
                     }
                 }
             }
@@ -1020,6 +1044,14 @@ fn spawn_log_reader(mut pipe: File, mut log: File) {
 
 fn open_log(path: &std::path::Path) -> std::io::Result<File> {
     OpenOptions::new().create(true).append(true).open(path)
+}
+
+fn log_hint(data_dir: &Path, logging: bool) -> String {
+    if logging {
+        format!("Log: {}", data_dir.join(LOG_FILE).display())
+    } else {
+        "Turn on Diagnostic logging in settings and retry for details.".to_string()
+    }
 }
 
 fn handshake(mut stream: UnixStream) -> Result<(UnixStream, Vec<u8>), String> {

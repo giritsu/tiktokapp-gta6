@@ -16,7 +16,7 @@ use pengvin_mod::config::ConfigId;
 use pengvin_mod::input::{PAD_RIGHT_SHOULDER, Pad, PadVendor, VK_F8};
 use pengvin_mod::overlay::Overlay;
 use pengvin_mod::phone::Listing;
-use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
+use pengvin_mod::{Host, NativeMod, declare_mod};
 use tiktok_core::icon;
 
 pub(crate) enum Event {
@@ -48,6 +48,7 @@ pub(crate) const SOURCE_PAD: u8 = 1;
 
 pub(crate) struct Shared {
     pub open: AtomicBool,
+    pub logging: AtomicBool,
     pub text_mode: AtomicBool,
     pub swipe_mode: AtomicBool,
     pub source: AtomicU8,
@@ -63,6 +64,7 @@ pub(crate) struct ConfigIds {
     pub idle_minutes: Option<ConfigId>,
     pub app: Option<ConfigId>,
     pub region: Option<ConfigId>,
+    pub logging: Option<ConfigId>,
 }
 
 pub(crate) struct AppState {
@@ -93,6 +95,7 @@ impl NativeMod for TikTokMod {
         let (events, rx) = mpsc::channel();
         let shared = Arc::new(Shared {
             open: AtomicBool::new(false),
+            logging: AtomicBool::new(false),
             text_mode: AtomicBool::new(false),
             swipe_mode: AtomicBool::new(false),
             source: AtomicU8::new(SOURCE_KEYS),
@@ -122,7 +125,6 @@ impl NativeMod for TikTokMod {
             .name("tiktok-worker".to_string())
             .spawn(move || worker::run(host, id, rx, shared))
             .map_err(|error| format!("worker thread: {error}"))?;
-        host.log(LogLevel::Info, "TikTok app registered");
         Ok(Self {
             app,
             worker: Mutex::new(Some(handle)),
@@ -196,13 +198,28 @@ impl NativeMod for TikTokMod {
                 None,
                 0,
             ),
+            logging: cfg.register_bool(
+                "logging",
+                "Diagnostic logging",
+                "Write the mod log and Tinydroid output to the log files. Off by default to avoid disk writes while playing; turn it on when diagnosing a problem. Takes effect next time the tile starts Tinydroid.",
+                false,
+                None,
+                0,
+            ),
         };
         let _ = self.app.config.set(ids);
         Ok(())
     }
 
-    fn tick(&self, _frame: u32, _dt: f64, _player_ready: bool) {
-        self.app.track_keyboard();
+    fn tick(&self, frame: u32, _dt: f64, _player_ready: bool) {
+        if !self.app.shared.open.load(Ordering::Acquire) {
+            return;
+        }
+        // Key edges already update the input source in `on_key`; a periodic poll only
+        // catches keys that were held before the tile opened.
+        if frame.is_multiple_of(30) {
+            self.app.track_keyboard();
+        }
         self.app.block_game_keys();
         self.app.drain_typed();
     }

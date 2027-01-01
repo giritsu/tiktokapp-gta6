@@ -140,8 +140,10 @@ impl Framebuffer {
             return Err(FrameError::OutOfBounds);
         }
         let mut at = 12;
+        let stride = self.width as usize * 4;
         if w > 0 && h > 0 {
             for row in y..y + h {
+                let row_at = row * stride;
                 let mut col = x;
                 let end = x + w;
                 while col < end {
@@ -153,7 +155,8 @@ impl Framebuffer {
                         }
                         for _ in 0..count {
                             let colour = read_u32(payload, &mut at)?;
-                            self.pixel(row, col, colour);
+                            let start = row_at + col * 4;
+                            self.rgba[start..start + 4].copy_from_slice(&colour.to_le_bytes());
                             col += 1;
                         }
                     } else {
@@ -162,8 +165,10 @@ impl Framebuffer {
                             return Err(FrameError::BadRun);
                         }
                         let colour = read_u32(payload, &mut at)?;
-                        for c in col..col + count {
-                            self.pixel(row, c, colour);
+                        let start = row_at + col * 4;
+                        let bytes = colour.to_le_bytes();
+                        for pixel in self.rgba[start..start + count * 4].as_chunks_mut::<4>().0 {
+                            *pixel = bytes;
                         }
                         col += count;
                     }
@@ -174,11 +179,6 @@ impl Framebuffer {
             return Err(FrameError::TrailingData);
         }
         Ok(())
-    }
-
-    fn pixel(&mut self, row: usize, col: usize, colour: u32) {
-        let at = (row * self.width as usize + col) * 4;
-        self.rgba[at..at + 4].copy_from_slice(&colour.to_le_bytes());
     }
 }
 

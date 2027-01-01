@@ -165,7 +165,24 @@ struct Scales {
     face: f32,
 }
 
+type MeasureEntry = (&'static str, u32, (f32, f32));
+
 static SCALES: Mutex<Option<Scales>> = Mutex::new(None);
+static MEASURES: Mutex<Vec<MeasureEntry>> = Mutex::new(Vec::new());
+
+fn measure(surface: &Overlay, text: &'static str, scale: f32) -> (f32, f32) {
+    let bits = scale.to_bits();
+    let mut cache = MEASURES.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some((_, _, size)) = cache
+        .iter()
+        .find(|(cached, cached_scale, _)| *cached == text && *cached_scale == bits)
+    {
+        return *size;
+    }
+    let size = surface.measure(text, scale);
+    cache.push((text, bits, size));
+    size
+}
 
 fn scales(surface: &Overlay) -> Scales {
     let mut cache = SCALES.lock().unwrap_or_else(|error| error.into_inner());
@@ -230,11 +247,11 @@ fn mark_half_width(
     let full = 20.0 * u;
     match mark {
         Mark::Key(text) => {
-            let (width, _) = surface.measure(text, scales.key);
+            let (width, _) = measure(surface, text, scales.key);
             (width * 0.5 + 8.0 * u + 1.85 * u).max(full)
         }
         Mark::Shoulder(_) => {
-            let (width, _) = surface.measure(shoulder_label(vendor), scales.key);
+            let (width, _) = measure(surface, shoulder_label(vendor), scales.key);
             (width * 0.5 + 8.0 * u + 1.85 * u).max(full)
         }
         Mark::Face(_) | Mark::Dpad(_) => full,
@@ -273,7 +290,14 @@ fn outlined_text(
     surface.text(x, y, text, scale, [1.0, 1.0, 1.0, 1.0], align);
 }
 
-fn keycap(ctx: &DrawCtx<'_>, cx: f32, cy: f32, half_width: f32, half_height: f32, text: &str) {
+fn keycap(
+    ctx: &DrawCtx<'_>,
+    cx: f32,
+    cy: f32,
+    half_width: f32,
+    half_height: f32,
+    text: &'static str,
+) {
     let surface = ctx.surface;
     let u = ctx.u;
     let scale = ctx.scales.key;
@@ -297,7 +321,7 @@ fn keycap(ctx: &DrawCtx<'_>, cx: f32, cy: f32, half_width: f32, half_height: f32
         white,
         (outer_radius - ring).max(0.0),
     );
-    let (_, height) = surface.measure(text, scale);
+    let (_, height) = measure(surface, text, scale);
     surface.text(cx, cy - height * 0.5, text, scale, black, 1);
 }
 
@@ -445,7 +469,7 @@ fn draw_mark(ctx: &DrawCtx<'_>, mark: Mark, cx: f32, cy: f32, half_width: f32) {
                 playstation_face(surface, face, cx, cy, u);
             } else {
                 let label = face_label(ctx.vendor, face);
-                let (_, height) = surface.measure(label, ctx.scales.face);
+                let (_, height) = measure(surface, label, ctx.scales.face);
                 surface.text(
                     cx,
                     cy - height * 0.5,
@@ -504,7 +528,7 @@ pub(crate) fn draw(
             draw_mark(&ctx, mark, cx, row_y, half);
             x += half * 2.0 + spacing;
         }
-        let (_, label_height) = surface.measure(prompt.label, scales.label);
+        let (_, label_height) = measure(surface, prompt.label, scales.label);
         outlined_text(
             surface,
             left - gap,

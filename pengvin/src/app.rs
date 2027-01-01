@@ -1,5 +1,6 @@
 //! Phone app callbacks: maps PengVIn presses to pointer, swipe and key input.
 
+use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,7 @@ const DEFAULT_VOLUME: f64 = 0.8;
 const DEFAULT_IDLE_MINUTES: i64 = 3;
 const DEFAULT_APP: u32 = 0;
 const DEFAULT_REGION: u32 = 0;
+const DEFAULT_LOGGING: bool = false;
 const DOUBLE_BACK: Duration = Duration::from_millis(600);
 const MOUSE_LEFT: u8 = BUTTON_LEFT as u8;
 const MOUSE_RIGHT: u8 = BUTTON_RIGHT as u8;
@@ -32,6 +34,16 @@ const PHONE_KEYS: [u8; 13] = [
     b'S', b'D',
 ];
 
+static BLOCKED_KEYS: OnceLock<Vec<u8>> = OnceLock::new();
+
+fn blocked_keys() -> &'static [u8] {
+    BLOCKED_KEYS.get_or_init(|| {
+        (0..=u8::MAX)
+            .filter(|vk| !PHONE_KEYS.contains(vk))
+            .collect()
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Settings {
     volume: f32,
@@ -39,6 +51,7 @@ struct Settings {
     idle_minutes: u32,
     app: u32,
     region: u32,
+    logging: bool,
 }
 
 fn close_reason(why: u32) -> &'static str {
@@ -65,6 +78,7 @@ impl AppState {
                 idle_minutes: DEFAULT_IDLE_MINUTES as u32,
                 app: DEFAULT_APP,
                 region: DEFAULT_REGION,
+                logging: DEFAULT_LOGGING,
             };
         };
         let host = self.host.config();
@@ -80,6 +94,7 @@ impl AppState {
                 .clamp(1, 30) as u32,
             app: ids.app.map_or(DEFAULT_APP, |id| host.get_choice(id)),
             region: ids.region.map_or(DEFAULT_REGION, |id| host.get_choice(id)),
+            logging: ids.logging.is_none_or(|id| host.get_bool(id)),
         }
     }
 
@@ -165,10 +180,8 @@ impl AppState {
             return;
         }
         let input = self.host.input_ext();
-        for vk in 0..=u8::MAX {
-            if !PHONE_KEYS.contains(&vk) {
-                input.block_key(vk);
-            }
+        for &vk in blocked_keys() {
+            input.block_key(vk);
         }
     }
 
@@ -203,13 +216,18 @@ impl phone::App for AppState {
             .unwrap_or_else(|error| error.into_inner()) = None;
         self.host.input_ext().set_want_text(true);
         let settings = self.settings();
-        self.host.log(
-            LogLevel::Info,
-            &format!(
-                "phone app opened (keep warm: {}, idle: {} min, app: {}, region: {})",
-                settings.keep_warm, settings.idle_minutes, settings.app, settings.region
-            ),
-        );
+        self.shared
+            .logging
+            .store(settings.logging, Ordering::Release);
+        if settings.logging {
+            self.host.log(
+                LogLevel::Info,
+                &format!(
+                    "phone app opened (keep warm: {}, idle: {} min, app: {}, region: {})",
+                    settings.keep_warm, settings.idle_minutes, settings.app, settings.region
+                ),
+            );
+        }
         self.send(Event::Open {
             volume: settings.volume,
             keep_warm: settings.keep_warm,
@@ -228,10 +246,12 @@ impl phone::App for AppState {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = None;
         self.host.input_ext().set_want_text(false);
-        self.host.log(
-            LogLevel::Info,
-            &format!("phone app closed: {}", close_reason(why)),
-        );
+        if self.shared.logging.load(Ordering::Acquire) {
+            self.host.log(
+                LogLevel::Info,
+                &format!("phone app closed: {}", close_reason(why)),
+            );
+        }
         self.send(Event::Close);
     }
 
@@ -330,5 +350,21 @@ impl phone::App for AppState {
             Event::SwipeUp
         };
         self.send(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocking_keeps_phone_keys_and_blocks_game_letters() {
+        let blocked = blocked_keys();
+        assert_eq!(blocked.len(), 256 - PHONE_KEYS.len());
+        for vk in PHONE_KEYS {
+            assert!(!blocked.contains(&vk), "phone key {vk} must stay visible");
+        }
+        assert!(blocked.contains(&b'M'));
+        assert!(blocked.contains(&b'P'));
     }
 }

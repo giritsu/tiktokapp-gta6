@@ -146,6 +146,7 @@ The swipe mode action is bound to F8 and the right shoulder button by default. R
 - **Idle shutdown (minutes)**: how long a closed Tinydroid process stays in memory before it is stopped while **Keep Tinydroid running** is on.
 - **TikTok app**: `TikTok Lite` (default) or `TikTok regular`. Both packages can stay installed in the same Tinydroid data folder. Changing this setting stops the warm process and starts the chosen app next time the tile opens.
 - **Device region**: SIM country and locale passed to Tinydroid. Default is `Indonesia` (`--sim id --locale id-ID`). Other choices are `United States`, `Singapore`, `Malaysia` and `None` (no SIM, `en-US`). Matching the region to your network helps TikTok's login risk checks. Changing it restarts the warm process; clear the app data folder for a fresh install ID before retrying login.
+- **Diagnostic logging**: off by default to keep disk writes out of normal play. Turn it on while diagnosing a problem to write the mod log and `tinydroid.log`. When off, the mod skips its log lines and Tinydroid runs with `--log 8` and discarded output. Changing this setting restarts the warm Tinydroid process next time the tile opens.
 
 Settings are under **Pause -> Settings -> PengVIn -> Mods -> TikTok App**.
 
@@ -157,8 +158,8 @@ Settings are under **Pause -> Settings -> PengVIn -> Mods -> TikTok App**.
   - `tinydroid/tinydroid`, `tinydroid/image/`: patched Tinydroid runtime.
   - `tinydroid/data/user/0/com.zhiliaoapp.musically.go/`: TikTok Lite app data, login and local risk state. Delete while the game is closed to start with a fresh install ID.
   - `tinydroid/data/user/0/com.zhiliaoapp.musically/`: regular TikTok app data.
-  - `tinydroid.log`: stdout and stderr of the spawned Tinydroid process.
-- Mod log: `~/.local/share/PengVIn/mods/.pengvin/logs/tiktok.log`
+  - `tinydroid.log`: stdout and stderr of the spawned Tinydroid process, written only while **Diagnostic logging** is on.
+- Mod log: `~/.local/share/PengVIn/mods/.pengvin/logs/tiktok.log`, written only while **Diagnostic logging** is on.
 - Installed mod folder: `~/.local/share/PengVIn/mods/tiktok/`
 
 ## Login notes and limitations
