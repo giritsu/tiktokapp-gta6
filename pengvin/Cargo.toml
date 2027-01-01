@@ -1,0 +1,19 @@
+[package]
+name = "tiktok-pengvin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "tiktok"
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+libc = "0.2"
+pengvin-mod = { path = "../sdk/pengvin-mod" }
+tiktok-core = { path = "../core" }
